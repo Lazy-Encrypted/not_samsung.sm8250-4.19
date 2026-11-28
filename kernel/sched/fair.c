@@ -8107,8 +8107,8 @@ compute_energy(struct task_struct *p, int dst_cpu, struct perf_domain *pd)
 			 * FREQUENCY_UTIL's utilization can be max OPP.
 			 */
 			cpu_util = effective_cpu_util(cpu, util_cfs, &min, &max);
-			/* Task's uclamp can modify min and max value */
-			if (uclamp_is_used()) {
+			/* Task's uclamp can modify min and max value on target CPU */
+			if (cpu == dst_cpu && uclamp_is_used()) {
 				min = max(min, uclamp_eff_value(p, UCLAMP_MIN));
 
 				max = max(max, uclamp_eff_value(p, UCLAMP_MAX));
@@ -8122,6 +8122,39 @@ compute_energy(struct task_struct *p, int dst_cpu, struct perf_domain *pd)
 	}
 
 	return energy;
+}
+
+#define EAS_MAX_CANDS 16
+
+struct eas_cand_energy {
+	int cpu;
+	unsigned long base_pd_e;
+	unsigned long new_pd_e;
+};
+
+static inline unsigned long
+compute_pd_cpu_energy(struct task_struct *p, int dst_cpu,
+		      struct em_perf_domain *em_pd,
+		      unsigned long pd_sum_util, unsigned long pd_max_util,
+		      unsigned long base_busy, bool use_uclamp,
+		      unsigned long p_min, unsigned long p_max)
+{
+	unsigned long util_cfs, dst_busy, cpu_util, min, max;
+	unsigned long sum_util, max_util;
+
+	util_cfs = cpu_util_next(dst_cpu, p, dst_cpu);
+	dst_busy = effective_cpu_util(dst_cpu, util_cfs, NULL, NULL);
+	cpu_util = effective_cpu_util(dst_cpu, util_cfs, &min, &max);
+	if (use_uclamp) {
+		min = max(min, p_min);
+		max = max(max, p_max);
+	}
+	cpu_util = sugov_effective_cpu_perf(dst_cpu, cpu_util, min, max);
+
+	sum_util = pd_sum_util - base_busy + dst_busy;
+	max_util = max(pd_max_util, cpu_util);
+
+	return em_pd_energy(em_pd, max_util, sum_util);
 }
 
 static void select_cpu_candidates(struct sched_domain *sd, cpumask_t *cpus,
@@ -8381,26 +8414,131 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu,
 		goto unlock;
 	}
 
-	if (cpumask_test_cpu(prev_cpu, &p->cpus_allowed))
-		prev_energy = best_energy = compute_energy(p, prev_cpu, pd);
-	else
-		prev_energy = best_energy = ULONG_MAX;
+	if (likely(weight <= EAS_MAX_CANDS)) {
+		struct eas_cand_energy cands[EAS_MAX_CANDS];
+		struct perf_domain *tmp_pd;
+		unsigned long base_total_energy = 0;
+		unsigned long prev_base_pd_e = 0, prev_new_pd_e = 0;
+		unsigned long p_min = 0, p_max = SCHED_CAPACITY_SCALE;
+		bool prev_allowed = cpumask_test_cpu(prev_cpu, &p->cpus_allowed);
+		bool prev_found = false;
+		bool use_uclamp = uclamp_is_used();
+		int nr_cands = 0, i;
 
-	/* Select the best candidate energy-wise. */
-	for_each_cpu(cpu, candidates) {
-		if (cpu == prev_cpu)
-			continue;
-		cur_energy = compute_energy(p, cpu, pd);
-		trace_sched_compute_energy(p, cpu, cur_energy, prev_energy,
-					   best_energy, best_energy_cpu);
-		if (cur_energy < best_energy) {
-			best_energy = cur_energy;
-			best_energy_cpu = cpu;
-		} else if (cur_energy == best_energy) {
-			if (select_cpu_same_energy(cpu, best_energy_cpu,
-						prev_cpu)) {
+		if (use_uclamp) {
+			p_min = uclamp_eff_value(p, UCLAMP_MIN);
+			p_max = uclamp_eff_value(p, UCLAMP_MAX);
+		}
+
+		for (tmp_pd = pd; tmp_pd; tmp_pd = tmp_pd->next) {
+			struct cpumask *pd_mask = perf_domain_span(tmp_pd);
+			unsigned long pd_sum_util = 0, pd_max_util = 0;
+			unsigned long base_pd_e, prev_base_busy = 0;
+			unsigned long pd_base_busy[EAS_MAX_CANDS];
+			int pd_cands[EAS_MAX_CANDS];
+			int nr_pd_cands = 0, c;
+			bool has_prev = prev_allowed && cpu_online(prev_cpu) &&
+					cpumask_test_cpu(prev_cpu, pd_mask);
+
+			for_each_cpu_and(c, pd_mask, cpu_online_mask) {
+				unsigned long util_cfs, busy, util_f, min, max;
+
+				util_cfs = cpu_util_next(c, p, -1);
+				busy = effective_cpu_util(c, util_cfs, NULL, NULL);
+				pd_sum_util += busy;
+
+				util_f = effective_cpu_util(c, util_cfs, &min, &max);
+				util_f = sugov_effective_cpu_perf(c, util_f, min, max);
+				pd_max_util = max(pd_max_util, util_f);
+
+				if (has_prev && c == prev_cpu)
+					prev_base_busy = busy;
+
+				if (c != prev_cpu &&
+				    cpumask_test_cpu(c, candidates) &&
+				    nr_pd_cands < EAS_MAX_CANDS) {
+					pd_cands[nr_pd_cands] = c;
+					pd_base_busy[nr_pd_cands] = busy;
+					nr_pd_cands++;
+				}
+			}
+
+			base_pd_e = em_pd_energy(tmp_pd->em_pd, pd_max_util,
+						 pd_sum_util);
+			base_total_energy += base_pd_e;
+
+			if (has_prev) {
+				prev_base_pd_e = base_pd_e;
+				prev_new_pd_e = compute_pd_cpu_energy(
+					p, prev_cpu, tmp_pd->em_pd,
+					pd_sum_util, pd_max_util,
+					prev_base_busy, use_uclamp,
+					p_min, p_max);
+				prev_found = true;
+			}
+
+			for (i = 0; i < nr_pd_cands && nr_cands < EAS_MAX_CANDS; i++) {
+				cands[nr_cands].cpu = pd_cands[i];
+				cands[nr_cands].base_pd_e = base_pd_e;
+				cands[nr_cands].new_pd_e = compute_pd_cpu_energy(
+					p, pd_cands[i], tmp_pd->em_pd,
+					pd_sum_util, pd_max_util,
+					pd_base_busy[i], use_uclamp,
+					p_min, p_max);
+				nr_cands++;
+			}
+		}
+
+		if (prev_allowed) {
+			prev_energy = prev_found ?
+				(base_total_energy - prev_base_pd_e + prev_new_pd_e) :
+				base_total_energy;
+			best_energy = prev_energy;
+		} else {
+			prev_energy = best_energy = ULONG_MAX;
+		}
+
+		for (i = 0; i < nr_cands; i++) {
+			cpu = cands[i].cpu;
+			cur_energy = base_total_energy -
+				     cands[i].base_pd_e + cands[i].new_pd_e;
+			trace_sched_compute_energy(p, cpu, cur_energy,
+						   prev_energy, best_energy,
+						   best_energy_cpu);
+			if (cur_energy < best_energy) {
 				best_energy = cur_energy;
 				best_energy_cpu = cpu;
+			} else if (cur_energy == best_energy) {
+				if (select_cpu_same_energy(cpu, best_energy_cpu,
+							   prev_cpu)) {
+					best_energy = cur_energy;
+					best_energy_cpu = cpu;
+				}
+			}
+		}
+	} else {
+		if (cpumask_test_cpu(prev_cpu, &p->cpus_allowed))
+			prev_energy = best_energy = compute_energy(p, prev_cpu, pd);
+		else
+			prev_energy = best_energy = ULONG_MAX;
+
+		/* Select the best candidate energy-wise. */
+		for_each_cpu(cpu, candidates) {
+			if (cpu == prev_cpu)
+				continue;
+			cur_energy = compute_energy(p, cpu, pd);
+			trace_sched_compute_energy(p, cpu, cur_energy,
+						   prev_energy, best_energy,
+						   best_energy_cpu);
+			if (cur_energy < best_energy) {
+				best_energy = cur_energy;
+				best_energy_cpu = cpu;
+			} else if (cur_energy == best_energy) {
+				if (select_cpu_same_energy(cpu, best_energy_cpu,
+							   prev_cpu)) {
+					best_energy = cur_energy;
+					best_energy_cpu = cpu;
+				}
 			}
 		}
 	}
