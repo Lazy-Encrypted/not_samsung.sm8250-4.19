@@ -7248,6 +7248,18 @@ static int select_idle_cpu(struct task_struct *p, struct sched_domain *sd, bool 
 
 	cpumask_and(cpus, sched_domain_span(sd), &p->cpus_allowed);
 
+	if (!has_idle_core && sched_feat(SIS_UTIL)) {
+		struct sched_domain_shared *sd_share;
+
+		sd_share = rcu_dereference(per_cpu(sd_llc_shared, target));
+		if (sd_share) {
+			int scan = READ_ONCE(sd_share->nr_idle_scan);
+
+			if (scan > 0)
+				nr = scan;
+		}
+	}
+
 	for_each_cpu_wrap(cpu, cpus, target + 1) {
 		if (has_idle_core) {
 			i = select_idle_core(p, cpu, cpus, &idle_cpu);
@@ -7255,8 +7267,9 @@ static int select_idle_cpu(struct task_struct *p, struct sched_domain *sd, bool 
 				return i;
 
 		} else {
-			if (!--nr)
+			if (nr <= 0)
 				return -1;
+			nr--;
 			idle_cpu = __select_idle_cpu(cpu, p);
 			if ((unsigned int)idle_cpu < nr_cpumask_bits)
 				break;
@@ -7367,7 +7380,7 @@ static int select_idle_sibling(struct task_struct *p, int prev, int target)
 	 * If the previous CPU is cache affine and idle, don't be stupid:
 	 */
 	if (prev != target && cpus_share_cache(prev, target) &&
-	    choose_idle_cpu(target, p) &&
+	    choose_idle_cpu(prev, p) &&
 	    asym_fits_cpu(task_util, util_min, util_max, prev))
 		return prev;
 
@@ -10845,6 +10858,7 @@ static inline void update_sd_lb_stats(struct lb_env *env, struct sd_lb_stats *sd
 	struct sched_group *sg = env->sd->groups;
 	struct sg_lb_stats *local = &sds->local_stat;
 	struct sg_lb_stats tmp_sgs;
+	unsigned long total_util = 0;
 	int sg_status = 0;
 
 	do {
@@ -10868,6 +10882,7 @@ static inline void update_sd_lb_stats(struct lb_env *env, struct sd_lb_stats *sd
 		/* Now, start updating sd_lb_stats */
 		sds->total_load += sgs->group_load;
 		sds->total_capacity += sgs->group_capacity;
+		total_util += sgs->group_util;
 
 		sg = sg->next;
 	} while (sg != env->sd->groups);
@@ -10892,6 +10907,24 @@ static inline void update_sd_lb_stats(struct lb_env *env, struct sd_lb_stats *sd
 		WRITE_ONCE(rd->overutilized, SG_OVERUTILIZED);
 	}
 
+	if (sched_feat(SIS_UTIL) && env->sd->shared &&
+	    env->sd == rcu_dereference(per_cpu(sd_llc, env->dst_cpu))) {
+		unsigned long cap = sds->total_capacity;
+		int span = env->sd->span_weight;
+		int nr = span;
+
+		if (cap && span > 2) {
+			if (total_util >= cap) {
+				nr = 2;
+			} else if (total_util * 2 > cap) {
+				unsigned long free_cap = cap - total_util;
+
+				nr = 2 + (((unsigned long)(span - 2) *
+					   free_cap * 2) / cap);
+			}
+		}
+		WRITE_ONCE(env->sd->shared->nr_idle_scan, nr);
+	}
 }
 
 /**

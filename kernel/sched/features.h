@@ -159,3 +159,8 @@
  */
 #define SCHED_FEAT_NI_RANDOM 1
 #define SCHED_FEAT_NI_RATE 1
+
+/*
+ * Limit idle CPU scan depth in select_idle_cpu() based on LLC utilization (6.1).
+ */
+#define SCHED_FEAT_SIS_UTIL 1
