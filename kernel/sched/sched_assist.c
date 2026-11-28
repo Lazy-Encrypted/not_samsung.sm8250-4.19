@@ -132,6 +132,55 @@ bool test_task_ux(struct task_struct *task)
 }
 EXPORT_SYMBOL(test_task_ux);
 
+static inline void ux_state_or(struct task_struct *task, int bits)
+{
+	int old, new;
+
+	do {
+		old = READ_ONCE(task->ux_state);
+		new = old | bits;
+		if (new == old)
+			break;
+	} while (cmpxchg(&task->ux_state, old, new) != old);
+}
+
+static inline void ux_state_andnot(struct task_struct *task, int bits)
+{
+	int old, new;
+
+	do {
+		old = READ_ONCE(task->ux_state);
+		new = old & ~bits;
+		if (new == old)
+			break;
+	} while (cmpxchg(&task->ux_state, old, new) != old);
+}
+
+void ux_inherit_set(struct task_struct *owner)
+{
+	if (!sysctl_sched_assist_enabled || !owner)
+		return;
+
+	if (atomic_inc_return(&owner->ux_inherit_cnt) >= 1 &&
+	    !(READ_ONCE(owner->ux_state) & SA_TYPE_INHERIT))
+		ux_state_or(owner, SA_TYPE_INHERIT);
+}
+EXPORT_SYMBOL(ux_inherit_set);
+
+void ux_inherit_clear(struct task_struct *owner)
+{
+	if (!owner)
+		return;
+
+	if (atomic_dec_if_positive(&owner->ux_inherit_cnt) == 0) {
+		ux_state_andnot(owner, SA_TYPE_INHERIT);
+		smp_mb();
+		if (atomic_read(&owner->ux_inherit_cnt) > 0)
+			ux_state_or(owner, SA_TYPE_INHERIT);
+	}
+}
+EXPORT_SYMBOL(ux_inherit_clear);
+
 /* Generic simple int proc read/write macros */
 #define DEFINE_PROC_INT_OPS(name, var)						\
 static ssize_t proc_##name##_read(struct file *file, char __user *buf,		\

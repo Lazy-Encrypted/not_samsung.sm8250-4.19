@@ -1420,6 +1420,7 @@ struct task_struct {
 	int				ux_state;
 	int				ux_im_flag;
 	int				ux_depth;
+	atomic_t			ux_inherit_cnt;
 #endif
 	/*
 	 * New fields for task_struct should be added above here, so that

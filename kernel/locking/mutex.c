@@ -21,7 +21,11 @@
 #include <linux/ww_mutex.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/rt.h>
+#include <linux/sched/task.h>
 #include <linux/sched/wake_q.h>
+#ifdef CONFIG_OPLUS_FEATURE_SCHED_ASSIST
+#include <linux/sched_assist.h>
+#endif
 #include <linux/sched/debug.h>
 #include <linux/export.h>
 #include <linux/spinlock.h>
@@ -44,6 +48,9 @@ __mutex_init(struct mutex *lock, const char *name, struct lock_class_key *key)
 	INIT_LIST_HEAD(&lock->wait_list);
 #ifdef CONFIG_MUTEX_SPIN_ON_OWNER
 	osq_lock_init(&lock->osq);
+#endif
+#ifdef CONFIG_OPLUS_FEATURE_SCHED_ASSIST
+	lock->ux_owner = NULL;
 #endif
 
 	debug_mutex_init(lock, name, key);
@@ -198,6 +205,71 @@ __mutex_remove_waiter(struct mutex *lock, struct mutex_waiter *waiter)
 
 	debug_mutex_remove_waiter(lock, waiter, current);
 }
+
+#ifdef CONFIG_OPLUS_FEATURE_SCHED_ASSIST
+static void
+__mutex_add_waiter_ux(struct mutex *lock, struct mutex_waiter *waiter)
+{
+	struct mutex_waiter *cur;
+	struct list_head *pos = &lock->wait_list;
+	bool handoff = !!(atomic_long_read(&lock->owner) & MUTEX_FLAG_HANDOFF);
+
+	if (test_task_ux(current)) {
+		list_for_each_entry(cur, &lock->wait_list, list) {
+			if (handoff && __mutex_waiter_is_first(lock, cur))
+				continue;
+			if (!test_task_ux(cur->task) && !rt_task(cur->task)) {
+				pos = &cur->list;
+				break;
+			}
+		}
+	}
+	__mutex_add_waiter(lock, waiter, pos);
+}
+
+static inline void mutex_ux_inherit_set_locked(struct mutex *lock)
+{
+	struct task_struct *owner;
+
+	if (likely(!test_task_ux(current)) || lock->ux_owner)
+		return;
+
+	owner = __mutex_owner(lock);
+	if (owner && owner != current && !test_task_ux(owner)) {
+		get_task_struct(owner);
+		lock->ux_owner = owner;
+		ux_inherit_set(owner);
+	}
+}
+
+static inline struct task_struct *
+mutex_ux_inherit_detach_locked(struct mutex *lock)
+{
+	struct task_struct *owner = lock->ux_owner;
+
+	if (unlikely(owner)) {
+		lock->ux_owner = NULL;
+		ux_inherit_clear(owner);
+	}
+	return owner;
+}
+
+static inline void mutex_ux_inherit_put(struct task_struct *owner)
+{
+	if (unlikely(owner))
+		put_task_struct(owner);
+}
+#else
+static inline void
+__mutex_add_waiter_ux(struct mutex *lock, struct mutex_waiter *waiter)
+{
+	__mutex_add_waiter(lock, waiter, &lock->wait_list);
+}
+static inline void mutex_ux_inherit_set_locked(struct mutex *lock) { }
+static inline struct task_struct *
+mutex_ux_inherit_detach_locked(struct mutex *lock) { return NULL; }
+static inline void mutex_ux_inherit_put(struct task_struct *owner) { }
+#endif
 
 /*
  * Give up ownership to a specific task, when @task = NULL, this is equivalent
@@ -932,6 +1004,7 @@ __mutex_lock_common(struct mutex *lock, long state, unsigned int subclass,
 {
 	struct mutex_waiter waiter;
 	struct ww_mutex *ww;
+	struct task_struct *ux_owner_to_put = NULL;
 	int ret;
 
 	if (!use_ww_ctx)
@@ -985,10 +1058,11 @@ __mutex_lock_common(struct mutex *lock, long state, unsigned int subclass,
 
 	lock_contended(&lock->dep_map, ip);
 
-	if (!use_ww_ctx) {
-		/* add waiting tasks to the end of the waitqueue (FIFO): */
-		__mutex_add_waiter(lock, &waiter, &lock->wait_list);
+	waiter.task = current;
 
+	if (!use_ww_ctx) {
+		/* add waiting tasks with UX priority ordering: */
+		__mutex_add_waiter_ux(lock, &waiter);
 
 #ifdef CONFIG_DEBUG_MUTEXES
 		waiter.ww_ctx = MUTEX_POISON_WW_CTX;
@@ -1005,7 +1079,7 @@ __mutex_lock_common(struct mutex *lock, long state, unsigned int subclass,
 		waiter.ww_ctx = ww_ctx;
 	}
 
-	waiter.task = current;
+	mutex_ux_inherit_set_locked(lock);
 
 	set_current_state(state);
 	for (;;) {
@@ -1075,6 +1149,7 @@ acquired:
 
 skip_wait:
 	/* got the lock - cleanup and rejoice! */
+	ux_owner_to_put = mutex_ux_inherit_detach_locked(lock);
 	lock_acquired(&lock->dep_map, ip);
 
 	if (ww_ctx)
@@ -1082,16 +1157,20 @@ skip_wait:
 
 	spin_unlock(&lock->wait_lock);
 	preempt_enable();
+	mutex_ux_inherit_put(ux_owner_to_put);
 	return 0;
 
 err:
 	__set_current_state(TASK_RUNNING);
 	__mutex_remove_waiter(lock, &waiter);
+	if (list_empty(&lock->wait_list))
+		ux_owner_to_put = mutex_ux_inherit_detach_locked(lock);
 err_early_kill:
 	spin_unlock(&lock->wait_lock);
 	debug_mutex_free_waiter(&waiter);
 	mutex_release(&lock->dep_map, ip);
 	preempt_enable();
+	mutex_ux_inherit_put(ux_owner_to_put);
 	return ret;
 }
 
@@ -1221,6 +1300,7 @@ EXPORT_SYMBOL_GPL(ww_mutex_lock_interruptible);
 static noinline void __sched __mutex_unlock_slowpath(struct mutex *lock, unsigned long ip)
 {
 	struct task_struct *next = NULL;
+	struct task_struct *ux_owner_to_put = NULL;
 	DEFINE_WAKE_Q(wake_q);
 	unsigned long owner;
 
@@ -1258,6 +1338,7 @@ static noinline void __sched __mutex_unlock_slowpath(struct mutex *lock, unsigne
 	}
 
 	spin_lock(&lock->wait_lock);
+	ux_owner_to_put = mutex_ux_inherit_detach_locked(lock);
 	debug_mutex_unlock(lock);
 	if (!list_empty(&lock->wait_list)) {
 		/* get the first entry from the wait-list: */
@@ -1275,6 +1356,7 @@ static noinline void __sched __mutex_unlock_slowpath(struct mutex *lock, unsigne
 		__mutex_handoff(lock, next);
 
 	spin_unlock(&lock->wait_lock);
+	mutex_ux_inherit_put(ux_owner_to_put);
 
 	wake_up_q(&wake_q);
 }
