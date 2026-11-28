@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0
 VERSION = 5
-PATCHLEVEL = 10
-SUBLEVEL = 241
+PATCHLEVEL = 15
+SUBLEVEL = 190
 EXTRAVERSION =
 NAME = "People's Front"
 
-# The kernel is NOT 5.10, this is just to match Uname BPF and preparing for newers android versions.
+# The kernel is NOT 5.15, this is just to match Uname BPF and preparing for newers android versions.
 # *DOCUMENTATION*
 # To see a list of typical targets execute "make help"
 # More info can be located in ./README
