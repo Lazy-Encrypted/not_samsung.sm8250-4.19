@@ -1911,9 +1911,6 @@ static void *get_partial_node(struct kmem_cache *s, struct kmem_cache_node *n,
 	void *object = NULL;
 	unsigned int available = 0;
 	int objects;
-#ifdef CONFIG_SLUB_CPU_PARTIAL
-	struct page *partial_list = NULL;
-#endif
 
 	/*
 	 * Racy check. If we mistakenly see no partial slabs then we
@@ -1941,26 +1938,15 @@ static void *get_partial_node(struct kmem_cache *s, struct kmem_cache_node *n,
 			stat(s, ALLOC_FROM_PARTIAL);
 			object = t;
 		} else {
-#ifdef CONFIG_SLUB_CPU_PARTIAL
-			page->next = partial_list;
-			partial_list = page;
-#else
 			put_cpu_partial(s, page, 0);
-#endif
 			stat(s, CPU_PARTIAL_NODE);
 		}
 		if (!kmem_cache_has_cpu_partial(s)
 			|| available > slub_cpu_partial(s) / 2)
 			break;
+
 	}
 	spin_unlock(&n->list_lock);
-#ifdef CONFIG_SLUB_CPU_PARTIAL
-	while (partial_list) {
-		page = partial_list;
-		partial_list = page->next;
-		put_cpu_partial(s, page, 0);
-	}
-#endif
 	return object;
 }
 
@@ -2278,31 +2264,30 @@ redo:
  * for the cpu using c (or some other guarantee must be there
  * to guarantee no concurrent accesses).
  */
-static void __unfreeze_partials(struct kmem_cache *s,
-		struct page *partial_page)
+static void unfreeze_partials(struct kmem_cache *s,
+		struct kmem_cache_cpu *c)
 {
 #ifdef CONFIG_SLUB_CPU_PARTIAL
 	struct kmem_cache_node *n = NULL, *n2 = NULL;
 	struct page *page, *discard_page = NULL;
-	unsigned long flags = 0;
 
-	while (partial_page) {
+	while ((page = c->partial)) {
 		struct page new;
 		struct page old;
 
-		page = partial_page;
-		partial_page = page->next;
+		c->partial = page->next;
 
 		n2 = get_node(s, page_to_nid(page));
 		if (n != n2) {
 			if (n)
-				spin_unlock_irqrestore(&n->list_lock, flags);
+				spin_unlock(&n->list_lock);
 
 			n = n2;
-			spin_lock_irqsave(&n->list_lock, flags);
+			spin_lock(&n->list_lock);
 		}
 
 		do {
+
 			old.freelist = page->freelist;
 			old.counters = page->counters;
 			VM_BUG_ON(!old.frozen);
@@ -2327,7 +2312,7 @@ static void __unfreeze_partials(struct kmem_cache *s,
 	}
 
 	if (n)
-		spin_unlock_irqrestore(&n->list_lock, flags);
+		spin_unlock(&n->list_lock);
 
 	while (discard_page) {
 		page = discard_page;
@@ -2340,69 +2325,62 @@ static void __unfreeze_partials(struct kmem_cache *s,
 #endif
 }
 
-static void unfreeze_partials(struct kmem_cache *s,
-		struct kmem_cache_cpu *c)
-{
-#ifdef CONFIG_SLUB_CPU_PARTIAL
-	struct page *partial_page = c->partial;
-
-	if (partial_page) {
-		c->partial = NULL;
-		__unfreeze_partials(s, partial_page);
-	}
-#endif
-}
-
 /*
  * Put a page that was just frozen (in __slab_free) into a partial page
  * slot if available.
  *
- * Detach the existing partial list briefly under local_irq_save and
- * unfreeze/discard it outside IRQ-disabled context (5.15 style).
+ * If we did not find a slot then simply move all the partials to the
+ * per node partial list.
  */
 static void put_cpu_partial(struct kmem_cache *s, struct page *page, int drain)
 {
 #ifdef CONFIG_SLUB_CPU_PARTIAL
 	struct page *oldpage;
-	struct page *page_to_unfreeze = NULL;
-	unsigned long flags;
-	int pages = 0;
-	int pobjects = 0;
+	int pages;
+	int pobjects;
 
-	local_irq_save(flags);
-	oldpage = this_cpu_read(s->cpu_slab->partial);
+	preempt_disable();
+	do {
+		pages = 0;
+		pobjects = 0;
+		oldpage = this_cpu_read(s->cpu_slab->partial);
 
-	if (oldpage) {
-		pobjects = oldpage->pobjects;
-		pages = oldpage->pages;
-		if (drain && pobjects > READ_ONCE(s->cpu_partial)) {
-			page_to_unfreeze = oldpage;
-			oldpage = NULL;
-			pobjects = 0;
-			pages = 0;
-			stat(s, CPU_PARTIAL_DRAIN);
+		if (oldpage) {
+			pobjects = oldpage->pobjects;
+			pages = oldpage->pages;
+			if (drain && pobjects > s->cpu_partial) {
+				unsigned long flags;
+				/*
+				 * partial array is full. Move the existing
+				 * set to the per node partial list.
+				 */
+				local_irq_save(flags);
+				unfreeze_partials(s, this_cpu_ptr(s->cpu_slab));
+				local_irq_restore(flags);
+				oldpage = NULL;
+				pobjects = 0;
+				pages = 0;
+				stat(s, CPU_PARTIAL_DRAIN);
+			}
 		}
+
+		pages++;
+		pobjects += page->objects - page->inuse;
+
+		page->pages = pages;
+		page->pobjects = pobjects;
+		page->next = oldpage;
+
+	} while (this_cpu_cmpxchg(s->cpu_slab->partial, oldpage, page)
+								!= oldpage);
+	if (unlikely(!s->cpu_partial)) {
+		unsigned long flags;
+
+		local_irq_save(flags);
+		unfreeze_partials(s, this_cpu_ptr(s->cpu_slab));
+		local_irq_restore(flags);
 	}
-
-	pages++;
-	pobjects += page->objects - page->inuse;
-
-	page->pages = pages;
-	page->pobjects = pobjects;
-	page->next = oldpage;
-
-	if (unlikely(!READ_ONCE(s->cpu_partial))) {
-		if (page_to_unfreeze)
-			page->next = page_to_unfreeze;
-		page_to_unfreeze = page;
-		this_cpu_write(s->cpu_slab->partial, NULL);
-	} else {
-		this_cpu_write(s->cpu_slab->partial, page);
-	}
-	local_irq_restore(flags);
-
-	if (page_to_unfreeze)
-		__unfreeze_partials(s, page_to_unfreeze);
+	preempt_enable();
 #endif
 }
 
