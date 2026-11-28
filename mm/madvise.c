@@ -1156,7 +1156,7 @@ int do_madvise(struct mm_struct *mm, unsigned long start, size_t len_in, int beh
 		 * model.
 		 */
 		if (!mmget_still_valid(mm)) {
-			mmap_write_unlock(mm);
+			up_write(&mm->mmap_lock);
 			return -EINTR;
 		}
 	} else {

@@ -265,7 +265,7 @@ static int binder_install_single_page(struct binder_alloc *alloc,
 	}
 
 	/* Keep VMA validation and page installation serialized with munmap. */
-	mmap_write_lock(alloc->vma_vm_mm);
+	down_write(&alloc->vma_vm_mm->mmap_lock);
 	if (binder_get_installed_page(lru_page))
 		goto unlock_mmap;
 
@@ -287,7 +287,7 @@ static int binder_install_single_page(struct binder_alloc *alloc,
 	binder_set_installed_page(lru_page, page);
 	page = NULL;
 unlock_mmap:
-	mmap_write_unlock(alloc->vma_vm_mm);
+	up_write(&alloc->vma_vm_mm->mmap_lock);
 	if (page)
 		__free_page(page);
 unlock_install:

@@ -1,71 +1,33 @@
 #ifndef _LINUX_MMAP_LOCK_H
 #define _LINUX_MMAP_LOCK_H
 
-#ifdef CONFIG_SPECULATIVE_PAGE_FAULT
-static inline void mmap_write_seq_begin(struct mm_struct *mm)
-{
-	WRITE_ONCE(mm->mm_seq, mm->mm_seq + 1);
-	smp_wmb();
-}
-
-static inline void mmap_write_seq_end(struct mm_struct *mm)
-{
-	smp_wmb();
-	WRITE_ONCE(mm->mm_seq, mm->mm_seq + 1);
-}
-#else
-static inline void mmap_write_seq_begin(struct mm_struct *mm) { }
-static inline void mmap_write_seq_end(struct mm_struct *mm) { }
-#endif
-
 static inline void mmap_init_lock(struct mm_struct *mm)
 {
 	init_rwsem(&mm->mmap_lock);
-#ifdef CONFIG_SPECULATIVE_PAGE_FAULT
-	rwlock_init(&mm->mm_rb_lock);
-	mm->mm_seq = 0;
-#endif
 }
 
 static inline void mmap_write_lock(struct mm_struct *mm)
 {
 	down_write(&mm->mmap_lock);
-	mmap_write_seq_begin(mm);
-}
-
-static inline void mmap_write_lock_nested(struct mm_struct *mm, int subclass)
-{
-	down_write_nested(&mm->mmap_lock, subclass);
-	mmap_write_seq_begin(mm);
 }
 
 static inline int mmap_write_lock_killable(struct mm_struct *mm)
 {
-	int ret = down_write_killable(&mm->mmap_lock);
-
-	if (!ret)
-		mmap_write_seq_begin(mm);
-	return ret;
+	return down_write_killable(&mm->mmap_lock);
 }
 
 static inline bool mmap_write_trylock(struct mm_struct *mm)
 {
-	if (down_write_trylock(&mm->mmap_lock) != 0) {
-		mmap_write_seq_begin(mm);
-		return true;
-	}
-	return false;
+	return down_write_trylock(&mm->mmap_lock) != 0;
 }
 
 static inline void mmap_write_unlock(struct mm_struct *mm)
 {
-	mmap_write_seq_end(mm);
 	up_write(&mm->mmap_lock);
 }
 
 static inline void mmap_write_downgrade(struct mm_struct *mm)
 {
-	mmap_write_seq_end(mm);
 	downgrade_write(&mm->mmap_lock);
 }
 

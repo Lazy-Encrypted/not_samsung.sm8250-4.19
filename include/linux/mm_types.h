@@ -420,10 +420,6 @@ struct mm_struct {
 					     * counters
 					     */
 		struct rw_semaphore mmap_lock;
-#ifdef CONFIG_SPECULATIVE_PAGE_FAULT
-		rwlock_t mm_rb_lock;
-		unsigned int mm_seq;
-#endif
 
 		struct list_head mmlist; /* List of maybe swapped mm's.	These
 					  * are globally strung together off
