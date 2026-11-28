@@ -451,7 +451,16 @@ static __always_inline void vma_rb_erase_ignore(struct vm_area_struct *vma,
 	 */
 	validate_mm_rb(root, ignore);
 
-	__vma_rb_erase(vma, root);
+	{
+#ifdef CONFIG_SPECULATIVE_PAGE_FAULT
+		struct mm_struct *mm = container_of(root, struct mm_struct, mm_rb);
+		write_lock(&mm->mm_rb_lock);
+#endif
+		__vma_rb_erase(vma, root);
+#ifdef CONFIG_SPECULATIVE_PAGE_FAULT
+		write_unlock(&mm->mm_rb_lock);
+#endif
+	}
 }
 
 static __always_inline void vma_rb_erase(struct vm_area_struct *vma,
@@ -463,7 +472,16 @@ static __always_inline void vma_rb_erase(struct vm_area_struct *vma,
 	 */
 	validate_mm_rb(root, vma);
 
-	__vma_rb_erase(vma, root);
+	{
+#ifdef CONFIG_SPECULATIVE_PAGE_FAULT
+		struct mm_struct *mm = container_of(root, struct mm_struct, mm_rb);
+		write_lock(&mm->mm_rb_lock);
+#endif
+		__vma_rb_erase(vma, root);
+#ifdef CONFIG_SPECULATIVE_PAGE_FAULT
+		write_unlock(&mm->mm_rb_lock);
+#endif
+	}
 }
 
 /*
@@ -578,10 +596,16 @@ void __vma_link_rb(struct mm_struct *mm, struct vm_area_struct *vma,
 	 * immediately update the gap to the correct value. Finally we
 	 * rebalance the rbtree after all augmented values have been set.
 	 */
+#ifdef CONFIG_SPECULATIVE_PAGE_FAULT
+	write_lock(&mm->mm_rb_lock);
+#endif
 	rb_link_node(&vma->vm_rb, rb_parent, rb_link);
 	vma->rb_subtree_gap = 0;
 	vma_gap_update(vma);
 	vma_rb_insert(vma, &mm->mm_rb);
+#ifdef CONFIG_SPECULATIVE_PAGE_FAULT
+	write_unlock(&mm->mm_rb_lock);
+#endif
 }
 
 static void __vma_link_file(struct vm_area_struct *vma)
