@@ -3144,7 +3144,13 @@ struct softnet_data {
 	unsigned int		dropped;
 	struct sk_buff_head	input_pkt_queue;
 	struct napi_struct	backlog;
-
+#ifdef CONFIG_SMP
+	spinlock_t		defer_lock ____cacheline_aligned_in_smp;
+	int			defer_count;
+	int			defer_ipi_scheduled;
+	struct sk_buff		*defer_list;
+	call_single_data_t	defer_csd;
+#endif
 };
 
 static inline void input_queue_head_incr(struct softnet_data *sd)
@@ -3163,6 +3169,13 @@ static inline void input_queue_tail_incr_save(struct softnet_data *sd,
 }
 
 DECLARE_PER_CPU_ALIGNED(struct softnet_data, softnet_data);
+#ifdef CONFIG_SMP
+void skb_defer_free_flush(struct softnet_data *sd);
+void skb_defer_free_drain(struct softnet_data *sd);
+#else
+static inline void skb_defer_free_flush(struct softnet_data *sd) {}
+static inline void skb_defer_free_drain(struct softnet_data *sd) {}
+#endif
 
 static inline int dev_recursion_level(void)
 {

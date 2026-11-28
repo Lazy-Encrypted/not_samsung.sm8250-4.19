@@ -224,6 +224,7 @@ struct sk_buff *__alloc_skb(unsigned int size, gfp_t gfp_mask,
 	/* Account for allocated memory : skb + skb->head */
 	skb->truesize = SKB_TRUESIZE(size);
 	skb->pfmemalloc = pfmemalloc;
+	skb->alloc_cpu = raw_smp_processor_id() + 1;
 	refcount_set(&skb->users, 1);
 	skb->head = data;
 	skb->data = data;
@@ -267,6 +268,7 @@ static struct sk_buff *__build_skb_around(struct sk_buff *skb,
 
 	/* Assumes caller memset cleared SKB */
 	skb->truesize = SKB_TRUESIZE(size);
+	skb->alloc_cpu = raw_smp_processor_id() + 1;
 	refcount_set(&skb->users, 1);
 	skb->head = data;
 	skb->data = data;
@@ -812,12 +814,9 @@ void __kfree_skb_flush(void)
 	}
 }
 
-static inline void _kfree_skb_defer(struct sk_buff *skb)
+static inline void napi_skb_cache_put(struct sk_buff *skb)
 {
 	struct napi_alloc_cache *nc = this_cpu_ptr(&napi_alloc_cache);
-
-	/* drop skb->head and call any destructors for packet */
-	skb_release_all(skb);
 
 	/* record skb to CPU local list */
 	nc->skb_cache[nc->skb_count++] = skb;
@@ -834,6 +833,105 @@ static inline void _kfree_skb_defer(struct sk_buff *skb)
 		nc->skb_count = NAPI_SKB_CACHE_HALF;
 	}
 }
+
+static inline void _kfree_skb_defer(struct sk_buff *skb)
+{
+	/* drop skb->head and call any destructors for packet */
+	skb_release_all(skb);
+	napi_skb_cache_put(skb);
+}
+
+#ifdef CONFIG_SMP
+#define SKB_DEFER_MAX		128
+#define SKB_DEFER_KICK_THRESH	64
+
+void skb_defer_free_flush(struct softnet_data *sd)
+{
+	struct sk_buff *skb, *next;
+	unsigned long flags;
+
+	if (!READ_ONCE(sd->defer_list))
+		return;
+
+	spin_lock_irqsave(&sd->defer_lock, flags);
+	skb = sd->defer_list;
+	sd->defer_list = NULL;
+	sd->defer_count = 0;
+	sd->defer_ipi_scheduled = 0;
+	spin_unlock_irqrestore(&sd->defer_lock, flags);
+
+	while (skb) {
+		next = skb->next;
+		skb->next = NULL;
+		if (likely(skb->head))
+			skb_release_data(skb);
+		napi_skb_cache_put(skb);
+		skb = next;
+	}
+}
+
+void skb_defer_free_drain(struct softnet_data *sd)
+{
+	struct sk_buff *skb, *next;
+	unsigned long flags;
+
+	spin_lock_irqsave(&sd->defer_lock, flags);
+	skb = sd->defer_list;
+	sd->defer_list = NULL;
+	sd->defer_count = 0;
+	sd->defer_ipi_scheduled = 0;
+	spin_unlock_irqrestore(&sd->defer_lock, flags);
+
+	while (skb) {
+		next = skb->next;
+		skb->next = NULL;
+		if (likely(skb->head))
+			skb_release_data(skb);
+		kfree_skbmem(skb);
+		skb = next;
+	}
+}
+
+void skb_attempt_defer_free(struct sk_buff *skb)
+{
+	struct softnet_data *sd;
+	unsigned long flags;
+	int cpu;
+
+	cpu = (int)skb->alloc_cpu - 1;
+	if (cpu < 0 || cpu >= nr_cpu_ids ||
+	    cpu == raw_smp_processor_id() ||
+	    skb->fclone != SKB_FCLONE_UNAVAILABLE) {
+		__kfree_skb(skb);
+		return;
+	}
+
+	/* Release socket/dst/nfct synchronously on reader CPU */
+	skb_release_head_state(skb);
+
+	sd = &per_cpu(softnet_data, cpu);
+	spin_lock_irqsave(&sd->defer_lock, flags);
+	if (unlikely(!cpu_online(cpu) || sd->defer_count >= SKB_DEFER_MAX)) {
+		spin_unlock_irqrestore(&sd->defer_lock, flags);
+		if (likely(skb->head))
+			skb_release_data(skb);
+		kfree_skbmem(skb);
+		return;
+	}
+
+	skb->next = sd->defer_list;
+	sd->defer_list = skb;
+	sd->defer_count++;
+
+	if (!sd->defer_ipi_scheduled &&
+	    sd->defer_count >= SKB_DEFER_KICK_THRESH) {
+		sd->defer_ipi_scheduled = 1;
+		smp_call_function_single_async(cpu, &sd->defer_csd);
+	}
+	spin_unlock_irqrestore(&sd->defer_lock, flags);
+}
+EXPORT_SYMBOL(skb_attempt_defer_free);
+#endif
 void __kfree_skb_defer(struct sk_buff *skb)
 {
 	_kfree_skb_defer(skb);

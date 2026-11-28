@@ -4430,6 +4430,13 @@ static void rps_trigger_softirq(void *data)
 
 #endif /* CONFIG_RPS */
 
+#ifdef CONFIG_SMP
+static void skb_defer_free_flush_ipi(void *data)
+{
+	__raise_softirq_irqoff(NET_RX_SOFTIRQ);
+}
+#endif
+
 /*
  * Check if this softnet_data structure is another cpu one
  * If yes, queue it to our IPI list and return 1
@@ -6800,6 +6807,8 @@ static __latent_entropy void net_rx_action(struct softirq_action *h)
 	int budget = READ_ONCE(netdev_budget);
 	LIST_HEAD(list);
 	LIST_HEAD(repoll);
+
+	skb_defer_free_flush(sd);
 
 	local_irq_disable();
 	list_splice_init(&sd->poll_list, &list);
@@ -10420,6 +10429,8 @@ static int dev_cpu_dead(unsigned int oldcpu)
 		input_queue_head_incr(oldsd);
 	}
 
+	skb_defer_free_drain(oldsd);
+
 	return 0;
 }
 
@@ -10744,6 +10755,11 @@ static int __init net_dev_init(void)
 		sd->cpu = i;
 #endif
 
+#ifdef CONFIG_SMP
+		spin_lock_init(&sd->defer_lock);
+		sd->defer_csd.func = skb_defer_free_flush_ipi;
+		sd->defer_csd.info = sd;
+#endif
 		init_gro_hash(&sd->backlog);
 		sd->backlog.poll = process_backlog;
 		sd->backlog.weight = weight_p;

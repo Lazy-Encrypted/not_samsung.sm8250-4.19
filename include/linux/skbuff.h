@@ -747,6 +747,7 @@ struct sk_buff {
 				head_frag:1,
 				xmit_more:1,
 				pfmemalloc:1;
+	u16			alloc_cpu;
 
 	/* fields enclosed in headers_start/headers_end are copied
 	 * using a single memcpy() in __copy_skb_header()
@@ -2817,6 +2818,14 @@ static inline struct sk_buff *napi_alloc_skb(struct napi_struct *napi,
 void napi_consume_skb(struct sk_buff *skb, int budget);
 
 void __kfree_skb_flush(void);
+#ifdef CONFIG_SMP
+void skb_attempt_defer_free(struct sk_buff *skb);
+#else
+static inline void skb_attempt_defer_free(struct sk_buff *skb)
+{
+	__kfree_skb(skb);
+}
+#endif
 void __kfree_skb_defer(struct sk_buff *skb);
 
 /**
