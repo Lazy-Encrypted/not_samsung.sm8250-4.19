@@ -706,6 +706,8 @@ struct wake_q_node {
 	struct wake_q_node *next;
 };
 
+struct bpf_run_ctx;
+
 struct task_struct {
 #ifdef CONFIG_THREAD_INFO_IN_TASK
 	/*
@@ -1426,6 +1428,10 @@ struct task_struct {
 	 * New fields for task_struct should be added above here, so that
 	 * they are included in the randomized portion of task_struct.
 	 */
+#ifdef CONFIG_BPF_SYSCALL
+	/* Used by BPF cgroup run context */
+	struct bpf_run_ctx		*bpf_ctx;
+#endif
 	randomized_struct_fields_end
 
 	/* CPU-specific state of this task: */

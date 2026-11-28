@@ -7,6 +7,7 @@
 #include <uapi/linux/bpf.h>
 
 #include <linux/workqueue.h>
+#include <linux/sched.h>
 #include <linux/file.h>
 #include <linux/percpu.h>
 #include <linux/err.h>
@@ -1069,6 +1070,34 @@ u64 bpf_event_output(struct bpf_map *map, u64 flags, void *meta, u64 meta_size,
  * The 'struct bpf_prog_array *' should only be replaced with xchg()
  * since other cpus are walking the array of pointers in parallel.
  */
+struct bpf_run_ctx {};
+
+struct bpf_prog_array_item;
+
+struct bpf_cg_run_ctx {
+	struct bpf_run_ctx run_ctx;
+	const struct bpf_prog_array_item *prog_item;
+	int retval;
+};
+
+static inline struct bpf_run_ctx *bpf_set_run_ctx(struct bpf_run_ctx *new_ctx)
+{
+	struct bpf_run_ctx *old_ctx = NULL;
+
+#ifdef CONFIG_BPF_SYSCALL
+	old_ctx = current->bpf_ctx;
+	current->bpf_ctx = new_ctx;
+#endif
+	return old_ctx;
+}
+
+static inline void bpf_reset_run_ctx(struct bpf_run_ctx *old_ctx)
+{
+#ifdef CONFIG_BPF_SYSCALL
+	current->bpf_ctx = old_ctx;
+#endif
+}
+
 struct bpf_prog_array_item {
 	struct bpf_prog *prog;
 	struct bpf_cgroup_storage *cgroup_storage[MAX_BPF_CGROUP_STORAGE_TYPE];
@@ -1157,6 +1186,46 @@ _out:							\
 		migrate_enable();			\
 		_ret;					\
 	 })
+
+#define BPF_PROG_RUN_ARRAY_CG_FLAGS(array_rcu, ctx, run_prog, ret_flags) \
+	({								\
+		struct bpf_prog_array_item *_item;			\
+		struct bpf_prog *_prog;					\
+		struct bpf_prog_array *_array;				\
+		struct bpf_run_ctx *old_run_ctx;			\
+		struct bpf_cg_run_ctx run_ctx;				\
+		u32 _func_ret;						\
+		u32 *_rflags = (ret_flags);				\
+		migrate_disable();					\
+		rcu_read_lock();					\
+		_array = rcu_dereference(array_rcu);			\
+		run_ctx.retval = 0;					\
+		if (unlikely(!_array))					\
+			goto _out_cg;					\
+		_item = &_array->items[0];				\
+		old_run_ctx = bpf_set_run_ctx(&run_ctx.run_ctx);	\
+		while ((_prog = READ_ONCE(_item->prog))) {		\
+			run_ctx.prog_item = _item;			\
+			if (unlikely(bpf_cgroup_storage_set(_item->cgroup_storage))) \
+				break;				\
+			_func_ret = run_prog(_prog, ctx);		\
+			bpf_cgroup_storage_unset();			\
+			if (!(_func_ret & 1) &&				\
+			    !IS_ERR_VALUE((long)run_ctx.retval))	\
+				run_ctx.retval = -EPERM;		\
+			if (_rflags)					\
+				*_rflags |= (_func_ret >> 1);		\
+			_item++;					\
+		}							\
+		bpf_reset_run_ctx(old_run_ctx);				\
+_out_cg:								\
+		rcu_read_unlock();					\
+		migrate_enable();					\
+		run_ctx.retval;						\
+	})
+
+#define BPF_PROG_RUN_ARRAY_CG(array_rcu, ctx, run_prog)			\
+	BPF_PROG_RUN_ARRAY_CG_FLAGS(array_rcu, ctx, run_prog, NULL)
 
 /* To be used by __cgroup_bpf_run_filter_skb for EGRESS BPF progs
  * so BPF programs can request cwr for TCP packets.
@@ -1913,6 +1982,8 @@ extern const struct bpf_func_proto bpf_tail_call_proto;
 extern const struct bpf_func_proto bpf_ktime_get_ns_proto;
 extern const struct bpf_func_proto bpf_ktime_get_boot_ns_proto;
 extern const struct bpf_func_proto bpf_get_current_pid_tgid_proto;
+extern const struct bpf_func_proto bpf_get_retval_proto;
+extern const struct bpf_func_proto bpf_set_retval_proto;
 extern const struct bpf_func_proto bpf_get_current_uid_gid_proto;
 extern const struct bpf_func_proto bpf_get_current_comm_proto;
 extern const struct bpf_func_proto bpf_get_stackid_proto;
