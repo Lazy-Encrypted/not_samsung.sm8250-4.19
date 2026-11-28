@@ -23,6 +23,7 @@
 #include <linux/buffer_head.h>
 #include <linux/device.h>
 #include <linux/highmem.h>
+#include <linux/pagemap.h>
 #include <linux/slab.h>
 #include <linux/backing-dev.h>
 #include <linux/string.h>
@@ -2656,8 +2657,50 @@ static int zram_open(struct block_device *bdev, fmode_t mode)
 	return ret;
 }
 
+static int zram_rw_page(struct block_device *bdev, sector_t sector,
+			struct page *page, unsigned int op)
+{
+	int offset, ret;
+	u32 index;
+	struct zram *zram;
+	struct bio_vec bv;
+
+	if (PageTransHuge(page))
+		return -ENOTSUPP;
+
+	zram = bdev->bd_disk->private_data;
+	index = sector >> SECTORS_PER_PAGE_SHIFT;
+	offset = (sector & (SECTORS_PER_PAGE - 1)) << SECTOR_SHIFT;
+
+	if (unlikely(offset))
+		return -EOPNOTSUPP;
+
+	if (unlikely(!init_done(zram) ||
+		     index >= (zram->disksize >> PAGE_SHIFT)))
+		return -EIO;
+
+	/* Let backing-device / hybridswap WB reads fall back to async BIO. */
+	if (!op_is_write(op) && zram_test_flag(zram, index, ZRAM_WB))
+		return -EOPNOTSUPP;
+
+	bv.bv_page = page;
+	bv.bv_len = PAGE_SIZE;
+	bv.bv_offset = 0;
+
+	ret = zram_bvec_rw(zram, &bv, index, offset, op, NULL);
+	/*
+	 * If I/O fails, return non-zero without calling page_endio() so the
+	 * upper swap layer can fall back to the BIO path cleanly.
+	 */
+	if (ret == 0)
+		page_endio(page, op_is_write(op), 0);
+
+	return ret;
+}
+
 static const struct block_device_operations zram_devops = {
 	.open = zram_open,
+	.rw_page = zram_rw_page,
 	.swap_slot_free_notify = zram_slot_free_notify,
 	.owner = THIS_MODULE
 };
@@ -2833,7 +2876,8 @@ static int zram_add(void)
 	if (ZRAM_LOGICAL_BLOCK_SIZE == PAGE_SIZE)
 		blk_queue_max_write_zeroes_sectors(zram->disk->queue, UINT_MAX);
 
-	zram->disk->queue->backing_dev_info->capabilities |= BDI_CAP_STABLE_WRITES;
+	zram->disk->queue->backing_dev_info->capabilities |=
+		BDI_CAP_STABLE_WRITES | BDI_CAP_SYNCHRONOUS_IO;
 	device_add_disk(NULL, zram->disk, zram_disk_groups);
 
 	zram_debugfs_register(zram);
