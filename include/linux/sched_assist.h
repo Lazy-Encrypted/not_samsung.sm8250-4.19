@@ -72,13 +72,9 @@ extern int sched_assist_scene_sysctl_handler(struct ctl_table *table, int write,
 #ifdef CONFIG_OPLUS_FEATURE_SCHED_ASSIST
 bool test_task_ux(struct task_struct *task);
 void sched_assist_tag_comm(struct task_struct *task);
-void ux_inherit_set(struct task_struct *owner);
-void ux_inherit_clear(struct task_struct *owner);
 #else
 static inline bool test_task_ux(struct task_struct *task) { return false; }
 static inline void sched_assist_tag_comm(struct task_struct *task) { }
-static inline void ux_inherit_set(struct task_struct *owner) { }
-static inline void ux_inherit_clear(struct task_struct *owner) { }
 #endif
 
 #endif /* _LINUX_SCHED_ASSIST_H */

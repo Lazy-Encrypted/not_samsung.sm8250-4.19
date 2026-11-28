@@ -27,9 +27,6 @@
 #include <linux/export.h>
 #include <linux/rwsem.h>
 #include <linux/atomic.h>
-#ifdef CONFIG_OPLUS_FEATURE_SCHED_ASSIST
-#include <linux/sched_assist.h>
-#endif
 
 #include "rwsem.h"
 
@@ -324,23 +321,6 @@ static inline bool rwsem_list_add_per_prio(struct rwsem_waiter *waiter_in,
 		return true;
 	}
 
-#ifdef CONFIG_OPLUS_FEATURE_SCHED_ASSIST
-	if (test_task_ux(waiter_in->task) && sem->m_count < RWSEM_MAX_PREEMPT_ALLOWED) {
-		bool handoff = !!(atomic_long_read(&sem->count) & RWSEM_FLAG_HANDOFF);
-
-		list_for_each(pos, head) {
-			waiter = list_entry(pos, struct rwsem_waiter, list);
-			if (handoff && pos == head->next)
-				continue;
-			if (!test_task_ux(waiter->task) && !rt_task(waiter->task)) {
-				list_add(&waiter_in->list, pos->prev);
-				sem->m_count++;
-				return &waiter_in->list == head->next;
-			}
-		}
-	}
-#endif
-
 	if (waiter_in->task->prio < DEFAULT_PRIO
 		&& sem->m_count < RWSEM_MAX_PREEMPT_ALLOWED) {
 
@@ -362,25 +342,8 @@ static inline bool rwsem_list_add_per_prio(struct rwsem_waiter *waiter_in,
 static inline bool rwsem_list_add_per_prio(struct rwsem_waiter *waiter_in,
 				    struct rw_semaphore *sem)
 {
-#ifdef CONFIG_OPLUS_FEATURE_SCHED_ASSIST
-	if (test_task_ux(waiter_in->task) && !list_empty(&sem->wait_list)) {
-		struct list_head *pos, *head = &sem->wait_list;
-		struct rwsem_waiter *waiter;
-		bool handoff = !!(atomic_long_read(&sem->count) & RWSEM_FLAG_HANDOFF);
-
-		list_for_each(pos, head) {
-			waiter = list_entry(pos, struct rwsem_waiter, list);
-			if (handoff && pos == head->next)
-				continue;
-			if (!test_task_ux(waiter->task) && !rt_task(waiter->task)) {
-				list_add(&waiter_in->list, pos->prev);
-				return &waiter_in->list == head->next;
-			}
-		}
-	}
-#endif
 	list_add_tail(&waiter_in->list, &sem->wait_list);
-	return &waiter_in->list == sem->wait_list.next;
+	return false;
 }
 #endif
 
@@ -450,56 +413,6 @@ rwsem_owner_flags(struct rw_semaphore *sem, unsigned long *pflags)
 	return (struct task_struct *)(owner & ~RWSEM_OWNER_FLAGS_MASK);
 }
 
-#if defined(CONFIG_OPLUS_FEATURE_SCHED_ASSIST) && defined(CONFIG_RWSEM_SPIN_ON_OWNER)
-static inline void rwsem_ux_inherit_set_locked(struct rw_semaphore *sem)
-{
-	struct task_struct *owner;
-	unsigned long oflags;
-
-	if (likely(!test_task_ux(current)) || sem->ux_owner)
-		return;
-
-	if (!(atomic_long_read(&sem->count) & RWSEM_WRITER_LOCKED))
-		return;
-
-	owner = rwsem_owner_flags(sem, &oflags);
-	if (!owner || (oflags & RWSEM_READER_OWNED))
-		return;
-	if ((unsigned long)owner ==
-	    ((unsigned long)RWSEM_OWNER_UNKNOWN & ~RWSEM_OWNER_FLAGS_MASK))
-		return;
-
-	if (owner != current && !test_task_ux(owner)) {
-		get_task_struct(owner);
-		sem->ux_owner = owner;
-		ux_inherit_set(owner);
-	}
-}
-
-static inline struct task_struct *
-rwsem_ux_inherit_detach_locked(struct rw_semaphore *sem)
-{
-	struct task_struct *owner = sem->ux_owner;
-
-	if (unlikely(owner)) {
-		sem->ux_owner = NULL;
-		ux_inherit_clear(owner);
-	}
-	return owner;
-}
-
-static inline void rwsem_ux_inherit_put(struct task_struct *owner)
-{
-	if (unlikely(owner))
-		put_task_struct(owner);
-}
-#else
-static inline void rwsem_ux_inherit_set_locked(struct rw_semaphore *sem) { }
-static inline struct task_struct *
-rwsem_ux_inherit_detach_locked(struct rw_semaphore *sem) { return NULL; }
-static inline void rwsem_ux_inherit_put(struct task_struct *owner) { }
-#endif
-
 /*
  * Guide to the rw_semaphore's count field.
  *
@@ -539,9 +452,6 @@ void __init_rwsem(struct rw_semaphore *sem, const char *name,
 #endif
 #ifdef CONFIG_RWSEM_PRIO_AWARE
 	sem->m_count = 0;
-#endif
-#ifdef CONFIG_OPLUS_FEATURE_SCHED_ASSIST
-	sem->ux_owner = NULL;
 #endif
 }
 EXPORT_SYMBOL(__init_rwsem);
@@ -1261,8 +1171,6 @@ queue:
 	else
 		count = atomic_long_read(&sem->count);
 
-	rwsem_ux_inherit_set_locked(sem);
-
 	/*
 	 * If there are no active locks, wake the front queued process(es).
 	 *
@@ -1302,18 +1210,12 @@ queue:
 	return sem;
 
 out_nolock:
-	{
-		struct task_struct *ux_owner_to_put = NULL;
-
-		list_del(&waiter.list);
-		if (list_empty(&sem->wait_list)) {
-			ux_owner_to_put = rwsem_ux_inherit_detach_locked(sem);
-			atomic_long_andnot(RWSEM_FLAG_WAITERS|RWSEM_FLAG_HANDOFF,
-					   &sem->count);
-		}
-		raw_spin_unlock_irq(&sem->wait_lock);
-		rwsem_ux_inherit_put(ux_owner_to_put);
+	list_del(&waiter.list);
+	if (list_empty(&sem->wait_list)) {
+		atomic_long_andnot(RWSEM_FLAG_WAITERS|RWSEM_FLAG_HANDOFF,
+				   &sem->count);
 	}
+	raw_spin_unlock_irq(&sem->wait_lock);
 	__set_current_state(TASK_RUNNING);
 	return ERR_PTR(-EINTR);
 }
@@ -1410,7 +1312,6 @@ rwsem_down_write_slowpath(struct rw_semaphore *sem, int state)
 	}
 
 wait:
-	rwsem_ux_inherit_set_locked(sem);
 	/* wait until we successfully acquire the lock */
 	set_current_state(state);
 	for (;;) {
@@ -1469,37 +1370,25 @@ trylock_again:
 		raw_spin_lock_irq(&sem->wait_lock);
 	}
 	__set_current_state(TASK_RUNNING);
-	{
-		struct task_struct *ux_owner_to_put = rwsem_ux_inherit_detach_locked(sem);
-
-		list_del(&waiter.list);
-		rwsem_disable_reader_optspin(sem, disable_rspin);
-		raw_spin_unlock_irq(&sem->wait_lock);
-		rwsem_ux_inherit_put(ux_owner_to_put);
-	}
+	list_del(&waiter.list);
+	rwsem_disable_reader_optspin(sem, disable_rspin);
+	raw_spin_unlock_irq(&sem->wait_lock);
 
 	return ret;
 
 out_nolock:
 	__set_current_state(TASK_RUNNING);
-	{
-		struct task_struct *ux_owner_to_put = NULL;
+	raw_spin_lock_irq(&sem->wait_lock);
+	list_del(&waiter.list);
 
-		raw_spin_lock_irq(&sem->wait_lock);
-		list_del(&waiter.list);
+	if (unlikely(wstate == WRITER_HANDOFF))
+		atomic_long_add(-RWSEM_FLAG_HANDOFF,  &sem->count);
 
-		if (unlikely(wstate == WRITER_HANDOFF))
-			atomic_long_add(-RWSEM_FLAG_HANDOFF,  &sem->count);
-
-		if (list_empty(&sem->wait_list)) {
-			ux_owner_to_put = rwsem_ux_inherit_detach_locked(sem);
-			atomic_long_andnot(RWSEM_FLAG_WAITERS, &sem->count);
-		} else {
-			rwsem_mark_wake(sem, RWSEM_WAKE_ANY, &wake_q);
-		}
-		raw_spin_unlock_irq(&sem->wait_lock);
-		rwsem_ux_inherit_put(ux_owner_to_put);
-	}
+	if (list_empty(&sem->wait_list))
+		atomic_long_andnot(RWSEM_FLAG_WAITERS, &sem->count);
+	else
+		rwsem_mark_wake(sem, RWSEM_WAKE_ANY, &wake_q);
+	raw_spin_unlock_irq(&sem->wait_lock);
 	wake_up_q(&wake_q);
 
 	return ERR_PTR(-EINTR);
@@ -1512,17 +1401,14 @@ out_nolock:
 static struct rw_semaphore *rwsem_wake(struct rw_semaphore *sem, long count)
 {
 	unsigned long flags;
-	struct task_struct *ux_owner_to_put;
 	DEFINE_WAKE_Q(wake_q);
 
 	raw_spin_lock_irqsave(&sem->wait_lock, flags);
-	ux_owner_to_put = rwsem_ux_inherit_detach_locked(sem);
 
 	if (!list_empty(&sem->wait_list))
 		rwsem_mark_wake(sem, RWSEM_WAKE_ANY, &wake_q);
 
 	raw_spin_unlock_irqrestore(&sem->wait_lock, flags);
-	rwsem_ux_inherit_put(ux_owner_to_put);
 	wake_up_q(&wake_q);
 
 	return sem;
@@ -1536,17 +1422,14 @@ static struct rw_semaphore *rwsem_wake(struct rw_semaphore *sem, long count)
 static struct rw_semaphore *rwsem_downgrade_wake(struct rw_semaphore *sem)
 {
 	unsigned long flags;
-	struct task_struct *ux_owner_to_put;
 	DEFINE_WAKE_Q(wake_q);
 
 	raw_spin_lock_irqsave(&sem->wait_lock, flags);
-	ux_owner_to_put = rwsem_ux_inherit_detach_locked(sem);
 
 	if (!list_empty(&sem->wait_list))
 		rwsem_mark_wake(sem, RWSEM_WAKE_READ_OWNED, &wake_q);
 
 	raw_spin_unlock_irqrestore(&sem->wait_lock, flags);
-	rwsem_ux_inherit_put(ux_owner_to_put);
 	wake_up_q(&wake_q);
 
 	return sem;

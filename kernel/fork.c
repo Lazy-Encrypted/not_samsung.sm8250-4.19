@@ -2046,7 +2046,6 @@ static __latent_entropy struct task_struct *copy_process(
 	p->ux_state = 0;
 	p->ux_im_flag = 0;
 	p->ux_depth = 0;
-	atomic_set(&p->ux_inherit_cnt, 0);
 	sched_assist_tag_comm(p);
 #endif
 
