@@ -405,6 +405,9 @@ enum bpf_link_type {
  */
 #define BPF_PSEUDO_FUNC		4
 
+/* Max number of loops for bpf_loop() */
+#define BPF_MAX_LOOPS	(1 << 23)
+
 /* flags for BPF_MAP_UPDATE_ELEM command */
 enum {
 	BPF_ANY		= 0, /* create new element or update existing */

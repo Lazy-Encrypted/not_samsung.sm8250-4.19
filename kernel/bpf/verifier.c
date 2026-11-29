@@ -5682,6 +5682,21 @@ static int set_map_elem_callback_state(struct bpf_verifier_env *env,
 	return 0;
 }
 
+static int set_loop_callback_state(struct bpf_verifier_env *env,
+				   struct bpf_func_state *caller,
+				   struct bpf_func_state *callee,
+				   int insn_idx)
+{
+	mark_reg_unknown(env, callee->regs, BPF_REG_1);
+	callee->regs[BPF_REG_1].subreg_def = DEF_NOT_SUBREG;
+	callee->regs[BPF_REG_2] = caller->regs[BPF_REG_3];
+	mark_reg_not_init(env, callee->regs, BPF_REG_3);
+	mark_reg_not_init(env, callee->regs, BPF_REG_4);
+	mark_reg_not_init(env, callee->regs, BPF_REG_5);
+	callee->in_callback_fn = true;
+	return 0;
+}
+
 static int check_callback_call(struct bpf_verifier_env *env, int *insn_idx,
 			       u32 subprog,
 			       int (*set_callee_state_cb)(struct bpf_verifier_env *env,
@@ -6003,6 +6018,18 @@ static int check_helper_call(struct bpf_verifier_env *env, struct bpf_insn *insn
 	    !register_is_null(&regs[BPF_REG_2])) {
 		verbose(env, "get_local_storage() doesn't support non-zero flags\n");
 		return -EINVAL;
+	}
+
+	if (func_id == BPF_FUNC_loop) {
+		struct bpf_func_state *caller = env->cur_state->frame[env->cur_state->curframe];
+
+		err = check_callback_call(env, insn_idx_p, meta.subprogno,
+					  set_loop_callback_state);
+		if (err)
+			return err;
+		caller->regs[BPF_REG_0].subreg_def = DEF_NOT_SUBREG;
+		mark_reg_unknown(env, caller->regs, BPF_REG_0);
+		return 0;
 	}
 
 	if (func_id == BPF_FUNC_for_each_map_elem) {
