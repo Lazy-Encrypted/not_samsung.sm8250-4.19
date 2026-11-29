@@ -3782,6 +3782,11 @@ err_invalid_target_handle:
 		binder_enqueue_thread_work(thread, &thread->return_error.work);
 		binder_send_failed_reply(in_reply_to, return_error);
 	} else {
+		binder_inner_proc_lock(proc);
+		thread->ee.id = t_debug_id;
+		thread->ee.command = return_error;
+		thread->ee.param = return_error_param;
+		binder_inner_proc_unlock(proc);
 		thread->return_error.cmd = return_error;
 		binder_enqueue_thread_work(thread, &thread->return_error.work);
 	}
@@ -5705,6 +5710,20 @@ static long binder_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		binder_inner_proc_lock(proc);
 		proc->oneway_spam_detection_enabled = (bool)enable;
 		binder_inner_proc_unlock(proc);
+		break;
+	}
+	case BINDER_GET_EXTENDED_ERROR: {
+		struct binder_extended_error ee;
+
+		binder_inner_proc_lock(proc);
+		ee = thread->ee;
+		memset(&thread->ee, 0, sizeof(thread->ee));
+		binder_inner_proc_unlock(proc);
+
+		if (copy_to_user(ubuf, &ee, sizeof(ee))) {
+			ret = -EFAULT;
+			goto err;
+		}
 		break;
 	}
 	default:
