@@ -400,6 +400,11 @@ enum bpf_link_type {
  */
 #define BPF_PSEUDO_CALL		1
 
+/* when ld_imm64->src_reg == BPF_PSEUDO_FUNC, ld_imm64->imm is
+ * pc-relative offset to a static/global bpf function
+ */
+#define BPF_PSEUDO_FUNC		4
+
 /* flags for BPF_MAP_UPDATE_ELEM command */
 enum {
 	BPF_ANY		= 0, /* create new element or update existing */

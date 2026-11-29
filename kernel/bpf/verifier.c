@@ -234,8 +234,15 @@ static bool bpf_pseudo_call(const struct bpf_insn *insn)
 	       insn->src_reg == BPF_PSEUDO_CALL;
 }
 
+static bool bpf_pseudo_func(const struct bpf_insn *insn)
+{
+	return insn->code == (BPF_LD | BPF_IMM | BPF_DW) &&
+	       insn->src_reg == BPF_PSEUDO_FUNC;
+}
+
 struct bpf_call_arg_meta {
 	struct bpf_map *map_ptr;
+	u32 subprogno;
 	bool raw_mode;
 	bool pkt_access;
 	int regno;
@@ -451,7 +458,8 @@ static bool arg_type_may_be_null(enum bpf_arg_type type)
 	       type == ARG_PTR_TO_MEM_OR_NULL ||
 	       type == ARG_PTR_TO_CTX_OR_NULL ||
 	       type == ARG_PTR_TO_SOCKET_OR_NULL ||
-	       type == ARG_PTR_TO_ALLOC_MEM_OR_NULL;
+	       type == ARG_PTR_TO_ALLOC_MEM_OR_NULL ||
+	       type == ARG_PTR_TO_STACK_OR_NULL;
 }
 
 /* Determine whether the function releases some resources allocated by another
@@ -541,6 +549,8 @@ static const char * const reg_type_str[] = {
 	[PTR_TO_RDONLY_BUF_OR_NULL] = "rdonly_buf_or_null",
 	[PTR_TO_RDWR_BUF]	= "rdwr_buf",
 	[PTR_TO_RDWR_BUF_OR_NULL] = "rdwr_buf_or_null",
+	[PTR_TO_FUNC]		= "func",
+	[PTR_TO_MAP_KEY]	= "map_key",
 };
 
 static char slot_type_char[] = {
@@ -1561,6 +1571,18 @@ static int check_subprogs(struct bpf_verifier_env *env)
 
 	/* determine subprog starts. The end is one before the next starts */
 	for (i = 0; i < insn_cnt; i++) {
+		if (bpf_pseudo_func(insn + i)) {
+			if (!env->bpf_capable) {
+				verbose(env,
+					"function calls to other bpf functions are allowed for CAP_BPF and CAP_SYS_ADMIN\n");
+				return -EPERM;
+			}
+			ret = add_subprog(env, i + insn[i].imm + 1);
+			if (ret < 0)
+				return ret;
+			i++;
+			continue;
+		}
 		if (!bpf_pseudo_call(insn + i))
 			continue;
 		if (!env->bpf_capable) {
@@ -2469,6 +2491,8 @@ static bool is_spillable_regtype(enum bpf_reg_type type)
 	switch (type) {
 	case PTR_TO_MAP_VALUE:
 	case PTR_TO_MAP_VALUE_OR_NULL:
+	case PTR_TO_MAP_KEY:
+	case PTR_TO_FUNC:
 	case PTR_TO_STACK:
 	case PTR_TO_CTX:
 	case PTR_TO_PACKET:
@@ -3637,6 +3661,21 @@ process_func:
 continue_func:
 	subprog_end = subprog[idx + 1].start;
 	for (; i < subprog_end; i++) {
+		if (bpf_pseudo_func(insn + i)) {
+			ret_insn[frame] = i + 2;
+			ret_prog[frame] = idx;
+			idx = insn[i].off;
+			i = subprog[idx].start;
+			if (subprog[idx].has_tail_call)
+				tail_call_reachable = true;
+			frame++;
+			if (frame >= MAX_CALL_FRAMES) {
+				verbose(env, "the call stack of %d frames is too deep !\n",
+					frame);
+				return -E2BIG;
+			}
+			goto process_func;
+		}
 		if (!bpf_pseudo_call(insn + i))
 			continue;
 		/* remember insn and function to return to */
@@ -4121,6 +4160,15 @@ static int check_mem_access(struct bpf_verifier_env *env, int insn_idx, u32 regn
 				mark_reg_unknown(env, regs, value_regno);
 			}
 		}
+	} else if (reg->type == PTR_TO_MAP_KEY) {
+		if (t == BPF_WRITE) {
+			verbose(env, "write to change key R%d not allowed\n", regno);
+			return -EACCES;
+		}
+		err = check_mem_region_access(env, regno, off, size,
+					      reg->map_ptr->key_size, false);
+		if (!err && value_regno >= 0)
+			mark_reg_unknown(env, regs, value_regno);
 	} else if (reg->type == PTR_TO_MEM) {
 		if (t == BPF_WRITE && value_regno >= 0 &&
 		    is_pointer_value(env, value_regno)) {
@@ -4514,6 +4562,12 @@ static int check_helper_mem_access(struct bpf_verifier_env *env, int regno,
 			return -EACCES;
 		return check_map_access(env, regno, reg->off, access_size,
 					zero_size_allowed);
+	case PTR_TO_MAP_KEY:
+		if (meta && meta->raw_mode)
+			return -EACCES;
+		return check_mem_region_access(env, regno, reg->off, access_size,
+					       reg->map_ptr->key_size,
+					       zero_size_allowed);
 	case PTR_TO_MEM:
 		return check_mem_region_access(env, regno, reg->off,
 					       access_size, reg->mem_size,
@@ -4724,8 +4778,12 @@ static const struct bpf_reg_types map_key_value_types = {
 		PTR_TO_PACKET,
 		PTR_TO_PACKET_META,
 		PTR_TO_MAP_VALUE,
+		PTR_TO_MAP_KEY,
 	},
 };
+
+static const struct bpf_reg_types func_ptr_types = { .types = { PTR_TO_FUNC } };
+static const struct bpf_reg_types stack_ptr_types = { .types = { PTR_TO_STACK } };
 
 static const struct bpf_reg_types sock_types = {
 	.types = {
@@ -4790,6 +4848,8 @@ static const struct bpf_reg_types *compatible_reg_types[__BPF_ARG_TYPE_MAX] = {
 	[ARG_CONST_MAP_PTR]		= &const_map_ptr_types,
 	[ARG_PTR_TO_CTX]		= &context_types,
 	[ARG_PTR_TO_CTX_OR_NULL]	= &context_types,
+	[ARG_PTR_TO_FUNC]		= &func_ptr_types,
+	[ARG_PTR_TO_STACK_OR_NULL]	= &stack_ptr_types,
 	[ARG_PTR_TO_SOCK_COMMON]	= &sock_types,
 #ifdef CONFIG_NET
 	[ARG_PTR_TO_BTF_ID_SOCK_COMMON]	= &btf_id_sock_common_types,
@@ -4936,6 +4996,8 @@ skip_type_check:
 	if (arg_type == ARG_CONST_MAP_PTR) {
 		/* bpf_map_xxx(map_ptr) call: remember that map_ptr */
 		meta->map_ptr = reg->map_ptr;
+	} else if (arg_type == ARG_PTR_TO_FUNC) {
+		meta->subprogno = reg->subprogno;
 	} else if (arg_type == ARG_PTR_TO_MAP_KEY) {
 		/* bpf_map_xxx(..., map_ptr, ..., key) call:
 		 * check that [key, key + map->key_size) are within
@@ -5244,6 +5306,10 @@ static int check_map_func_compatibility(struct bpf_verifier_env *env,
 	case BPF_FUNC_current_task_under_cgroup:
 	case BPF_FUNC_skb_under_cgroup:
 		if (map->map_type != BPF_MAP_TYPE_CGROUP_ARRAY)
+			goto error;
+		break;
+	case BPF_FUNC_for_each_map_elem:
+		if (!map->ops->map_for_each_elem)
 			goto error;
 		break;
 	case BPF_FUNC_redirect_map:
@@ -5586,6 +5652,91 @@ static int check_func_call(struct bpf_verifier_env *env, struct bpf_insn *insn,
 	return 0;
 }
 
+static int set_map_elem_callback_state(struct bpf_verifier_env *env,
+				       struct bpf_func_state *caller,
+				       struct bpf_func_state *callee,
+				       int insn_idx)
+{
+	struct bpf_map *map = caller->regs[BPF_REG_1].map_ptr;
+
+	if (!map) {
+		verbose(env, "callback map_ptr is not set\n");
+		return -EINVAL;
+	}
+
+	callee->regs[BPF_REG_1] = caller->regs[BPF_REG_1];
+
+	mark_reg_known_zero(env, callee->regs, BPF_REG_2);
+	callee->regs[BPF_REG_2].type = PTR_TO_MAP_KEY;
+	callee->regs[BPF_REG_2].map_ptr = map;
+
+	mark_reg_known_zero(env, callee->regs, BPF_REG_3);
+	callee->regs[BPF_REG_3].type = PTR_TO_MAP_VALUE;
+	callee->regs[BPF_REG_3].map_ptr = map;
+	if (map_value_has_spin_lock(map))
+		callee->regs[BPF_REG_3].id = ++env->id_gen;
+
+	callee->regs[BPF_REG_4] = caller->regs[BPF_REG_3];
+	mark_reg_not_init(env, callee->regs, BPF_REG_5);
+	callee->in_callback_fn = true;
+	return 0;
+}
+
+static int check_callback_call(struct bpf_verifier_env *env, int *insn_idx,
+			       u32 subprog,
+			       int (*set_callee_state_cb)(struct bpf_verifier_env *env,
+							  struct bpf_func_state *caller,
+							  struct bpf_func_state *callee,
+							  int insn_idx))
+{
+	struct bpf_verifier_state *state = env->cur_state;
+	struct bpf_func_state *caller, *callee;
+	int err;
+
+	if (subprog == 0 || subprog >= env->subprog_cnt) {
+		verbose(env, "verifier bug. Invalid callback subprog %u\n", subprog);
+		return -EFAULT;
+	}
+	if (state->curframe + 1 >= MAX_CALL_FRAMES) {
+		verbose(env, "the call stack of %d frames is too deep\n",
+			state->curframe + 2);
+		return -E2BIG;
+	}
+	caller = state->frame[state->curframe];
+	if (state->frame[state->curframe + 1]) {
+		verbose(env, "verifier bug. Frame %d already allocated\n",
+			state->curframe + 1);
+		return -EFAULT;
+	}
+
+	callee = kzalloc(sizeof(*callee), GFP_KERNEL);
+	if (!callee)
+		return -ENOMEM;
+	state->frame[state->curframe + 1] = callee;
+
+	init_func_state(env, callee, *insn_idx, state->curframe + 1, subprog);
+
+	err = transfer_reference_state(callee, caller);
+	if (err)
+		return err;
+
+	err = set_callee_state_cb(env, caller, callee, *insn_idx);
+	if (err)
+		return err;
+
+	clear_caller_saved_regs(env, caller->regs);
+	state->curframe++;
+	*insn_idx = env->subprog_info[subprog].start - 1;
+
+	if (env->log.level & BPF_LOG_LEVEL) {
+		verbose(env, "caller:\n");
+		print_verifier_state(env, caller);
+		verbose(env, "callee:\n");
+		print_verifier_state(env, callee);
+	}
+	return 0;
+}
+
 static int prepare_func_exit(struct bpf_verifier_env *env, int *insn_idx)
 {
 	struct bpf_verifier_state *state = env->cur_state;
@@ -5595,7 +5746,12 @@ static int prepare_func_exit(struct bpf_verifier_env *env, int *insn_idx)
 
 	callee = state->frame[state->curframe];
 	r0 = &callee->regs[BPF_REG_0];
-	if (r0->type == PTR_TO_STACK) {
+	if (callee->in_callback_fn) {
+		if (r0->type != SCALAR_VALUE) {
+			verbose(env, "callback return value must be scalar\n");
+			return -EINVAL;
+		}
+	} else if (r0->type == PTR_TO_STACK) {
 		/* technically it's ok to return caller's stack pointer
 		 * (or caller's caller's pointer) back to the caller,
 		 * since these pointers are valid. Only current stack
@@ -5608,8 +5764,9 @@ static int prepare_func_exit(struct bpf_verifier_env *env, int *insn_idx)
 
 	state->curframe--;
 	caller = state->frame[state->curframe];
-	/* return to the caller whatever r0 had in the callee */
-	caller->regs[BPF_REG_0] = *r0;
+	if (!callee->in_callback_fn)
+		/* return to the caller whatever r0 had in the callee */
+		caller->regs[BPF_REG_0] = *r0;
 
 	/* Transfer references to the caller */
 	err = transfer_reference_state(caller, callee);
@@ -5741,8 +5898,11 @@ static int check_reference_leak(struct bpf_verifier_env *env)
 	return state->acquired_refs ? -EINVAL : 0;
 }
 
-static int check_helper_call(struct bpf_verifier_env *env, int func_id, int insn_idx)
+static int check_helper_call(struct bpf_verifier_env *env, struct bpf_insn *insn,
+			     int *insn_idx_p)
 {
+	enum bpf_func_id func_id = insn->imm;
+	int insn_idx = *insn_idx_p;
 	const struct bpf_func_proto *fn = NULL;
 	struct bpf_reg_state *regs;
 	struct bpf_call_arg_meta meta;
@@ -5843,6 +6003,18 @@ static int check_helper_call(struct bpf_verifier_env *env, int func_id, int insn
 	    !register_is_null(&regs[BPF_REG_2])) {
 		verbose(env, "get_local_storage() doesn't support non-zero flags\n");
 		return -EINVAL;
+	}
+
+	if (func_id == BPF_FUNC_for_each_map_elem) {
+		struct bpf_func_state *caller = env->cur_state->frame[env->cur_state->curframe];
+
+		err = check_callback_call(env, insn_idx_p, meta.subprogno,
+					  set_map_elem_callback_state);
+		if (err)
+			return err;
+		caller->regs[BPF_REG_0].subreg_def = DEF_NOT_SUBREG;
+		mark_reg_unknown(env, caller->regs, BPF_REG_0);
+		return 0;
 	}
 
 	/* reset caller saved regs */
@@ -8544,7 +8716,7 @@ static int check_ld_imm(struct bpf_verifier_env *env, struct bpf_insn *insn)
 		verbose(env, "invalid BPF_LD_IMM insn\n");
 		return -EINVAL;
 	}
-	if (insn->off != 0) {
+	if (insn->off != 0 && !bpf_pseudo_func(insn)) {
 		verbose(env, "BPF_LD_IMM64 uses reserved fields\n");
 		return -EINVAL;
 	}
@@ -8559,6 +8731,13 @@ static int check_ld_imm(struct bpf_verifier_env *env, struct bpf_insn *insn)
 
 		dst_reg->type = SCALAR_VALUE;
 		__mark_reg_known(&regs[insn->dst_reg], imm);
+		return 0;
+	}
+
+	if (bpf_pseudo_func(insn)) {
+		mark_reg_known_zero(env, regs, insn->dst_reg);
+		dst_reg->type = PTR_TO_FUNC;
+		dst_reg->subprogno = insn->off;
 		return 0;
 	}
 
@@ -8956,6 +9135,15 @@ static int visit_insn(int t, int insn_cnt, struct bpf_verifier_env *env)
 {
 	struct bpf_insn *insns = env->prog->insnsi;
 	int ret;
+
+	if (bpf_pseudo_func(&insns[t])) {
+		ret = push_insn(t, t + 1, FALLTHROUGH, env, false);
+		if (ret)
+			return ret;
+		init_explored_state(env, t);
+		return push_insn(t, env->subprog_info[insns[t].off].start,
+				 BRANCH, env, false);
+	}
 
 	/* All non-branch instructions have a single fall-through edge. */
 	if (BPF_CLASS(insns[t].code) != BPF_JMP &&
@@ -9588,6 +9776,7 @@ static bool regsafe(struct bpf_verifier_env *env, struct bpf_reg_state *rold,
 			 */
 			return false;
 		}
+	case PTR_TO_MAP_KEY:
 	case PTR_TO_MAP_VALUE:
 		/* If the new min/max/var_off satisfy the old ones and
 		 * everything else matches, we are OK.
@@ -10441,7 +10630,7 @@ static int do_check(struct bpf_verifier_env *env)
 				if (insn->src_reg == BPF_PSEUDO_CALL)
 					err = check_func_call(env, insn, &env->insn_idx);
 				else
-					err = check_helper_call(env, insn->imm, env->insn_idx);
+					err = check_helper_call(env, insn, &env->insn_idx);
 				if (err)
 					return err;
 
@@ -10864,6 +11053,19 @@ static int resolve_pseudo_ldimm64(struct bpf_verifier_env *env)
 			if (insn[0].src_reg == 0)
 				/* valid generic load 64-bit imm */
 				goto next_insn;
+
+			if (insn[0].src_reg == BPF_PSEUDO_FUNC) {
+				int subprog = find_subprog(env, i + insn[0].imm + 1);
+
+				if (subprog <= 0) {
+					verbose(env, "invalid BPF_PSEUDO_FUNC insn\n");
+					return -EINVAL;
+				}
+				insn[0].off = subprog;
+				insn[0].imm = 0;
+				insn[1].imm = 0;
+				goto next_insn;
+			}
 
 			if (insn[0].src_reg == BPF_PSEUDO_BTF_ID) {
 				aux = &env->insn_aux_data[i];
@@ -11762,6 +11964,15 @@ static int jit_subprogs(struct bpf_verifier_env *env)
 	for (i = 0; i < env->subprog_cnt; i++) {
 		insn = func[i]->insnsi;
 		for (j = 0; j < func[i]->len; j++, insn++) {
+			if (bpf_pseudo_func(insn) && j + 1 < func[i]->len) {
+				u64 faddr = (unsigned long)func[insn->off]->bpf_func;
+
+				insn->imm = (u32)faddr;
+				insn[1].imm = (u32)(faddr >> 32);
+				j++;
+				insn++;
+				continue;
+			}
 			if (!bpf_pseudo_call(insn))
 				continue;
 			subprog = insn->off;
