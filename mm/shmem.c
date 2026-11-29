@@ -1032,6 +1032,12 @@ static int shmem_setattr(struct dentry *dentry, struct iattr *attr)
 	if (error)
 		return error;
 
+	if (S_ISREG(inode->i_mode) && (attr->ia_valid & ATTR_MODE)) {
+		if ((info->seals & F_SEAL_EXEC) &&
+		    ((attr->ia_mode ^ inode->i_mode) & 0111))
+			return -EPERM;
+	}
+
 	if (S_ISREG(inode->i_mode) && (attr->ia_valid & ATTR_SIZE)) {
 		loff_t oldsize = inode->i_size;
 		loff_t newsize = attr->ia_size;
@@ -2207,6 +2213,12 @@ out_nomem:
 static int shmem_mmap(struct file *file, struct vm_area_struct *vma)
 {
 	struct shmem_inode_info *info = SHMEM_I(file_inode(file));
+
+	if ((info->seals & F_SEAL_EXEC) && !(file_inode(file)->i_mode & 0111)) {
+		if (vma->vm_flags & VM_EXEC)
+			return -EPERM;
+		vma->vm_flags &= ~VM_MAYEXEC;
+	}
 
 	if (info->seals & F_SEAL_FUTURE_WRITE) {
 		/*
