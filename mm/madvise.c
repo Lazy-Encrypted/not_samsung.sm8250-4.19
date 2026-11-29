@@ -537,7 +537,7 @@ static long madvise_cold(struct vm_area_struct *vma,
 	*prev = vma;
 	if (vma->vm_flags & (VM_PFNMAP | VM_HUGETLB))
 		return -EINVAL;
-	if (behavior != MADV_DONTNEED_LOCKED && (vma->vm_flags & VM_LOCKED))
+	if (vma->vm_flags & VM_LOCKED)
 		return -EINVAL;
 
 	lru_add_drain();
