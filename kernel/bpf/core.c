@@ -411,6 +411,9 @@ static int bpf_adj_branches(struct bpf_prog *prog, u32 pos, s32 end_old,
 				continue;
 			ret = bpf_adj_delta_to_imm(insn, pos, end_old,
 						   end_new, i, probe_pass);
+		} else if (code == (BPF_JMP32 | BPF_JA)) {
+			ret = bpf_adj_delta_to_imm(insn, pos, end_old,
+						   end_new, i, probe_pass);
 		} else {
 			ret = bpf_adj_delta_to_off(insn, pos, end_old,
 						   end_new, i, probe_pass);
@@ -1237,6 +1240,7 @@ EXPORT_SYMBOL_GPL(__bpf_call_base);
 	INSN_3(ALU, MOD,  X),			\
 	INSN_2(ALU, NEG),			\
 	INSN_3(ALU, END, TO_BE),		\
+	INSN_3(ALU64, END, TO_LE),		\
 	INSN_3(ALU, END, TO_LE),		\
 	/*   Immediate based. */		\
 	INSN_3(ALU, ADD,  K),			\
@@ -1334,6 +1338,7 @@ EXPORT_SYMBOL_GPL(__bpf_call_base);
 	INSN_3(JMP, JSLE, K),			\
 	INSN_3(JMP, JSET, K),			\
 	INSN_2(JMP, JA),			\
+	INSN_2(JMP32, JA),			\
 	/* Store instructions. */		\
 	/*   Register based. */			\
 	INSN_3(STX, MEM,  B),			\
@@ -1352,7 +1357,10 @@ EXPORT_SYMBOL_GPL(__bpf_call_base);
 	INSN_3(LDX, MEM, B),			\
 	INSN_3(LDX, MEM, H),			\
 	INSN_3(LDX, MEM, W),			\
-	INSN_3(LDX, MEM, DW),			\
+	INSN_3(LDX, MEM, DW),		\
+	INSN_3(LDX, MEMSX, B),		\
+	INSN_3(LDX, MEMSX, H),		\
+	INSN_3(LDX, MEMSX, W),			\
 	/*   Immediate based. */		\
 	INSN_3(LD, IMM, DW)
 
@@ -1475,13 +1483,39 @@ select_insn:
 		DST = -DST;
 		CONT;
 	ALU_MOV_X:
-		DST = (u32) SRC;
+		switch (OFF) {
+		case 0:
+			DST = (u32) SRC;
+			break;
+		case 8:
+			DST = (u32)(s32)(s8) SRC;
+			break;
+		case 16:
+			DST = (u32)(s32)(s16) SRC;
+			break;
+		case 32:
+			DST = (u32)(s32) SRC;
+			break;
+		}
 		CONT;
 	ALU_MOV_K:
 		DST = (u32) IMM;
 		CONT;
 	ALU64_MOV_X:
-		DST = SRC;
+		switch (OFF) {
+		case 0:
+			DST = SRC;
+			break;
+		case 8:
+			DST = (s64)(s8) SRC;
+			break;
+		case 16:
+			DST = (s64)(s16) SRC;
+			break;
+		case 32:
+			DST = (s64)(s32) SRC;
+			break;
+		}
 		CONT;
 	ALU64_MOV_K:
 		DST = IMM;
@@ -1503,36 +1537,125 @@ select_insn:
 		(*(s64 *) &DST) >>= IMM;
 		CONT;
 	ALU64_MOD_X:
-		div64_u64_rem(DST, SRC, &AX);
-		DST = AX;
+		switch (OFF) {
+		case 0:
+			div64_u64_rem(DST, SRC, &AX);
+			DST = AX;
+			break;
+		case 1:
+			if ((s64)DST == LLONG_MIN && (s64)SRC == -1)
+				DST = 0;
+			else
+				DST = (s64)DST - div64_s64((s64)DST, (s64)SRC) * (s64)SRC;
+			break;
+		}
 		CONT;
 	ALU_MOD_X:
-		AX = (u32) DST;
-		DST = do_div(AX, (u32) SRC);
+		switch (OFF) {
+		case 0:
+			AX = (u32) DST;
+			DST = do_div(AX, (u32) SRC);
+			break;
+		case 1:
+			if ((s32)DST == INT_MIN && (s32)SRC == -1)
+				DST = 0;
+			else
+				DST = (u32)((s32)DST % (s32)SRC);
+			break;
+		}
 		CONT;
 	ALU64_MOD_K:
-		div64_u64_rem(DST, IMM, &AX);
-		DST = AX;
+		switch (OFF) {
+		case 0:
+			div64_u64_rem(DST, IMM, &AX);
+			DST = AX;
+			break;
+		case 1:
+			if ((s64)DST == LLONG_MIN && (s32)IMM == -1)
+				DST = 0;
+			else
+				DST = (s64)DST - div64_s64((s64)DST, (s32)IMM) * (s64)(s32)IMM;
+			break;
+		}
 		CONT;
 	ALU_MOD_K:
-		AX = (u32) DST;
-		DST = do_div(AX, (u32) IMM);
+		switch (OFF) {
+		case 0:
+			AX = (u32) DST;
+			DST = do_div(AX, (u32) IMM);
+			break;
+		case 1:
+			if ((s32)DST == INT_MIN && (s32)IMM == -1)
+				DST = 0;
+			else
+				DST = (u32)((s32)DST % (s32)IMM);
+			break;
+		}
 		CONT;
 	ALU64_DIV_X:
-		DST = div64_u64(DST, SRC);
+		switch (OFF) {
+		case 0:
+			DST = div64_u64(DST, SRC);
+			break;
+		case 1:
+			if ((s64)DST != LLONG_MIN || (s64)SRC != -1)
+				DST = div64_s64((s64)DST, (s64)SRC);
+			break;
+		}
 		CONT;
 	ALU_DIV_X:
-		AX = (u32) DST;
-		do_div(AX, (u32) SRC);
-		DST = (u32) AX;
+		switch (OFF) {
+		case 0:
+			AX = (u32) DST;
+			do_div(AX, (u32) SRC);
+			DST = (u32) AX;
+			break;
+		case 1:
+			if ((s32)DST == INT_MIN && (s32)SRC == -1)
+				DST = (u32) DST;
+			else
+				DST = (u32)((s32)DST / (s32)SRC);
+			break;
+		}
 		CONT;
 	ALU64_DIV_K:
-		DST = div64_u64(DST, IMM);
+		switch (OFF) {
+		case 0:
+			DST = div64_u64(DST, IMM);
+			break;
+		case 1:
+			if ((s64)DST != LLONG_MIN || (s32)IMM != -1)
+				DST = div64_s64((s64)DST, (s32)IMM);
+			break;
+		}
 		CONT;
 	ALU_DIV_K:
-		AX = (u32) DST;
-		do_div(AX, (u32) IMM);
-		DST = (u32) AX;
+		switch (OFF) {
+		case 0:
+			AX = (u32) DST;
+			do_div(AX, (u32) IMM);
+			DST = (u32) AX;
+			break;
+		case 1:
+			if ((s32)DST == INT_MIN && (s32)IMM == -1)
+				DST = (u32) DST;
+			else
+				DST = (u32)((s32)DST / (s32)IMM);
+			break;
+		}
+		CONT;
+	ALU64_END_TO_LE:
+		switch (IMM) {
+		case 16:
+			DST = swab16((u16) DST);
+			break;
+		case 32:
+			DST = swab32((u32) DST);
+			break;
+		case 64:
+			DST = swab64(DST);
+			break;
+		}
 		CONT;
 	ALU_END_TO_BE:
 		switch (IMM) {
@@ -1607,6 +1730,18 @@ out:
 	}
 	JMP_JA:
 		insn += insn->off;
+		CONT;
+	JMP32_JA:
+		insn += insn->imm;
+		CONT;
+	LDX_MEMSX_B:
+		DST = *(s8 *)(unsigned long)(SRC + insn->off);
+		CONT;
+	LDX_MEMSX_H:
+		DST = *(s16 *)(unsigned long)(SRC + insn->off);
+		CONT;
+	LDX_MEMSX_W:
+		DST = *(s32 *)(unsigned long)(SRC + insn->off);
 		CONT;
 	JMP_EXIT:
 		return BPF_R0;

@@ -1633,7 +1633,8 @@ next:
 			 * or unconditional jump back
 			 */
 			if (code != (BPF_JMP | BPF_EXIT) &&
-			    code != (BPF_JMP | BPF_JA)) {
+			    code != (BPF_JMP | BPF_JA) &&
+			    code != (BPF_JMP32 | BPF_JA)) {
 				verbose(env, "last insn is not an exit or jmp\n");
 				return -EINVAL;
 			}
@@ -7664,7 +7665,8 @@ static int check_alu_op(struct bpf_verifier_env *env, struct bpf_insn *insn)
 		} else {
 			if (insn->src_reg != BPF_REG_0 || insn->off != 0 ||
 			    (insn->imm != 16 && insn->imm != 32 && insn->imm != 64) ||
-			    BPF_CLASS(insn->code) == BPF_ALU64) {
+			    (BPF_CLASS(insn->code) == BPF_ALU64 &&
+			     BPF_SRC(insn->code) != BPF_TO_LE)) {
 				verbose(env, "BPF_END uses reserved fields\n");
 				return -EINVAL;
 			}
@@ -7689,7 +7691,9 @@ static int check_alu_op(struct bpf_verifier_env *env, struct bpf_insn *insn)
 	} else if (opcode == BPF_MOV) {
 
 		if (BPF_SRC(insn->code) == BPF_X) {
-			if (insn->imm != 0 || insn->off != 0) {
+			if (insn->imm != 0 ||
+			    (insn->off != 0 && insn->off != 8 &&
+			     insn->off != 16 && insn->off != 32)) {
 				verbose(env, "BPF_MOV uses reserved fields\n");
 				return -EINVAL;
 			}
@@ -7714,7 +7718,34 @@ static int check_alu_op(struct bpf_verifier_env *env, struct bpf_insn *insn)
 			struct bpf_reg_state *src_reg = regs + insn->src_reg;
 			struct bpf_reg_state *dst_reg = regs + insn->dst_reg;
 
-			if (BPF_CLASS(insn->code) == BPF_ALU64) {
+			if (insn->off != 0) {
+				if (is_pointer_value(env, insn->src_reg)) {
+					verbose(env, "R%d partial copy of pointer\n", insn->src_reg);
+					return -EACCES;
+				}
+				mark_reg_unknown(env, regs, insn->dst_reg);
+				if (BPF_CLASS(insn->code) == BPF_ALU64) {
+					dst_reg->subreg_def = DEF_NOT_SUBREG;
+					if (insn->off == 8) {
+						dst_reg->smin_value = S8_MIN;
+						dst_reg->smax_value = S8_MAX;
+						dst_reg->s32_min_value = S8_MIN;
+						dst_reg->s32_max_value = S8_MAX;
+					} else if (insn->off == 16) {
+						dst_reg->smin_value = S16_MIN;
+						dst_reg->smax_value = S16_MAX;
+						dst_reg->s32_min_value = S16_MIN;
+						dst_reg->s32_max_value = S16_MAX;
+					} else {
+						dst_reg->smin_value = S32_MIN;
+						dst_reg->smax_value = S32_MAX;
+					}
+				} else {
+					dst_reg->subreg_def = env->insn_idx + 1;
+					zext_32_to_64(dst_reg);
+				}
+				reg_bounds_sync(dst_reg);
+			} else if (BPF_CLASS(insn->code) == BPF_ALU64) {
 				/* case: R1 = R2
 				 * copy register state to dest reg
 				 */
@@ -7773,7 +7804,9 @@ static int check_alu_op(struct bpf_verifier_env *env, struct bpf_insn *insn)
 	} else {	/* all other ALU ops: and, sub, xor, add, ... */
 
 		if (BPF_SRC(insn->code) == BPF_X) {
-			if (insn->imm != 0 || insn->off != 0) {
+			if (insn->imm != 0 ||
+			    (insn->off != 0 &&
+			     !((opcode == BPF_DIV || opcode == BPF_MOD) && insn->off == 1))) {
 				verbose(env, "BPF_ALU uses reserved fields\n");
 				return -EINVAL;
 			}
@@ -7782,7 +7815,9 @@ static int check_alu_op(struct bpf_verifier_env *env, struct bpf_insn *insn)
 			if (err)
 				return err;
 		} else {
-			if (insn->src_reg != BPF_REG_0 || insn->off != 0) {
+			if (insn->src_reg != BPF_REG_0 ||
+			    (insn->off != 0 &&
+			     !((opcode == BPF_DIV || opcode == BPF_MOD) && insn->off == 1))) {
 				verbose(env, "BPF_ALU uses reserved fields\n");
 				return -EINVAL;
 			}
@@ -7813,6 +7848,22 @@ static int check_alu_op(struct bpf_verifier_env *env, struct bpf_insn *insn)
 		err = check_reg_arg(env, insn->dst_reg, DST_OP_NO_MARK);
 		if (err)
 			return err;
+
+		if ((opcode == BPF_DIV || opcode == BPF_MOD) && insn->off == 1) {
+			if (is_pointer_value(env, insn->dst_reg) ||
+			    (BPF_SRC(insn->code) == BPF_X &&
+			     is_pointer_value(env, insn->src_reg))) {
+				verbose(env, "R%d pointer arithmetic prohibited\n",
+					insn->dst_reg);
+				return -EACCES;
+			}
+			mark_reg_unknown(env, regs, insn->dst_reg);
+			if (BPF_CLASS(insn->code) == BPF_ALU) {
+				zext_32_to_64(&regs[insn->dst_reg]);
+				regs[insn->dst_reg].subreg_def = env->insn_idx + 1;
+			}
+			return 0;
+		}
 
 		return adjust_reg_min_max_vals(env, insn);
 	}
@@ -9200,8 +9251,10 @@ static int visit_insn(int t, int insn_cnt, struct bpf_verifier_env *env)
 			return -EINVAL;
 
 		/* unconditional jump with single edge */
-		ret = push_insn(t, t + insns[t].off + 1, FALLTHROUGH, env,
-				true);
+		if (BPF_CLASS(insns[t].code) == BPF_JMP)
+			ret = push_insn(t, t + insns[t].off + 1, FALLTHROUGH, env, true);
+		else
+			ret = push_insn(t, t + insns[t].imm + 1, FALLTHROUGH, env, true);
 		if (ret)
 			return ret;
 
@@ -10544,6 +10597,27 @@ static int do_check(struct bpf_verifier_env *env)
 			if (err)
 				return err;
 
+			if (BPF_MODE(insn->code) == BPF_MEMSX) {
+				struct bpf_reg_state *dst_reg = &regs[insn->dst_reg];
+				mark_reg_unknown(env, regs, insn->dst_reg);
+				dst_reg->subreg_def = DEF_NOT_SUBREG;
+				if (BPF_SIZE(insn->code) == BPF_B) {
+					dst_reg->smin_value = S8_MIN;
+					dst_reg->smax_value = S8_MAX;
+					dst_reg->s32_min_value = S8_MIN;
+					dst_reg->s32_max_value = S8_MAX;
+				} else if (BPF_SIZE(insn->code) == BPF_H) {
+					dst_reg->smin_value = S16_MIN;
+					dst_reg->smax_value = S16_MAX;
+					dst_reg->s32_min_value = S16_MIN;
+					dst_reg->s32_max_value = S16_MAX;
+				} else {
+					dst_reg->smin_value = S32_MIN;
+					dst_reg->smax_value = S32_MAX;
+				}
+				reg_bounds_sync(dst_reg);
+			}
+
 			prev_src_type = &env->insn_aux_data[env->insn_idx].ptr_type;
 
 			if (*prev_src_type == NOT_INIT) {
@@ -10663,15 +10737,18 @@ static int do_check(struct bpf_verifier_env *env)
 
 			} else if (opcode == BPF_JA) {
 				if (BPF_SRC(insn->code) != BPF_K ||
-				    insn->imm != 0 ||
 				    insn->src_reg != BPF_REG_0 ||
 				    insn->dst_reg != BPF_REG_0 ||
-				    class == BPF_JMP32) {
+				    (class == BPF_JMP && insn->imm != 0) ||
+				    (class == BPF_JMP32 && insn->off != 0)) {
 					verbose(env, "BPF_JA uses reserved fields\n");
 					return -EINVAL;
 				}
 
-				env->insn_idx += insn->off + 1;
+				if (class == BPF_JMP)
+					env->insn_idx += insn->off + 1;
+				else
+					env->insn_idx += insn->imm + 1;
 				continue;
 
 			} else if (opcode == BPF_EXIT) {
@@ -11059,7 +11136,9 @@ static int resolve_pseudo_ldimm64(struct bpf_verifier_env *env)
 
 	for (i = 0; i < insn_cnt; i++, insn++) {
 		if (BPF_CLASS(insn->code) == BPF_LDX &&
-		    (BPF_MODE(insn->code) != BPF_MEM || insn->imm != 0)) {
+		    ((BPF_MODE(insn->code) != BPF_MEM &&
+		      (BPF_MODE(insn->code) != BPF_MEMSX ||
+		       BPF_SIZE(insn->code) == BPF_DW)) || insn->imm != 0)) {
 			verbose(env, "BPF_LDX uses reserved fields\n");
 			return -EINVAL;
 		}
