@@ -14,6 +14,7 @@
 #include <linux/fs.h>
 #include <linux/file.h>
 #include <linux/mm.h>
+#include <linux/sched/coredump.h>
 #include <linux/pagemap.h>
 #include <linux/tracepoint-defs.h>
 
@@ -617,4 +618,23 @@ extern void prep_new_page(struct page *page, unsigned int order, gfp_t gfp_flags
 						unsigned int alloc_flags);
 void compact_node_async(void);
 #endif
+
+static inline bool map_deny_write_exec(struct vm_area_struct *vma,
+				       unsigned long vm_flags)
+{
+	if (likely(!test_bit(MMF_HAS_MDWE, &current->mm->flags)))
+		return false;
+
+	if (!(vm_flags & VM_EXEC))
+		return false;
+
+	if (vm_flags & VM_WRITE)
+		return true;
+
+	if (vma && !(vma->vm_flags & VM_EXEC))
+		return true;
+
+	return false;
+}
+
 #endif	/* __MM_INTERNAL_H */

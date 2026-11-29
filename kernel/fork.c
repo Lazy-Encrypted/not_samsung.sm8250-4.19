@@ -1046,6 +1046,8 @@ static struct mm_struct *mm_init(struct mm_struct *mm, struct task_struct *p,
 
 	if (current->mm) {
 		mm->flags = current->mm->flags & MMF_INIT_MASK;
+		if (test_bit(MMF_HAS_MDWE_NO_INHERIT, &current->mm->flags))
+			clear_bit(MMF_HAS_MDWE, &mm->flags);
 		mm->def_flags = current->mm->def_flags & VM_INIT_DEF_MASK;
 	} else {
 		mm->flags = default_dump_filter;
