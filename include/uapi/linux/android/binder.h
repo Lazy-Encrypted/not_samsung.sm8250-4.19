@@ -280,7 +280,7 @@ struct binder_extended_error {
 };
 
 #define BINDER_ENABLE_ONEWAY_SPAM_DETECTION	_IOW('b', 16, __u32)
-#define BINDER_GET_EXTENDED_ERROR	_IOR('b', 17, struct binder_extended_error)
+#define BINDER_GET_EXTENDED_ERROR	_IOWR('b', 17, struct binder_extended_error)
 /*
  * NOTE: Two special error codes you should check for when calling
  * in to the driver are:
