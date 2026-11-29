@@ -1516,6 +1516,8 @@ out_unlock:
 		/* CONTINUE ioctl is only supported for MINOR ranges. */
 		if (!(uffdio_register.mode & UFFDIO_REGISTER_MODE_MINOR))
 			ioctls_out &= ~((__u64)1 << _UFFDIO_CONTINUE);
+		if (!(uffdio_register.mode & UFFDIO_REGISTER_MODE_MISSING))
+			ioctls_out &= ~((__u64)1 << _UFFDIO_MOVE);
 
 		/*
 		 * Now that we scanned all vmas we can already tell
@@ -1945,6 +1947,57 @@ err_out:
 	goto out;
 }
 
+static int userfaultfd_move(struct userfaultfd_ctx *ctx, unsigned long arg)
+{
+	__s64 ret;
+	struct uffdio_move uffdio_move;
+	struct uffdio_move __user *user_uffdio_move;
+	struct userfaultfd_wake_range range;
+	struct mm_struct *mm = ctx->mm;
+
+	user_uffdio_move = (struct uffdio_move __user *)arg;
+
+	ret = -EFAULT;
+	if (copy_from_user(&uffdio_move, user_uffdio_move,
+			   sizeof(uffdio_move) - sizeof(__s64)))
+		goto out;
+
+	ret = -EINVAL;
+	if (!uffdio_move.len || (uffdio_move.len & ~PAGE_MASK))
+		goto out;
+	if ((uffdio_move.dst & ~PAGE_MASK) || (uffdio_move.src & ~PAGE_MASK))
+		goto out;
+	if (uffdio_move.dst + uffdio_move.len <= uffdio_move.dst ||
+	    uffdio_move.src + uffdio_move.len <= uffdio_move.src)
+		goto out;
+	if (uffdio_move.mode & ~(UFFDIO_MOVE_MODE_DONTWAKE |
+				 UFFDIO_MOVE_MODE_ALLOW_SRC_HOLES))
+		goto out;
+
+	if (mmget_not_zero(mm)) {
+		ret = move_pages(mm, uffdio_move.dst, uffdio_move.src,
+				 uffdio_move.len, uffdio_move.mode);
+		mmput(mm);
+	} else {
+		return -ESRCH;
+	}
+
+	if (unlikely(put_user(ret, &user_uffdio_move->move)))
+		return -EFAULT;
+	if (ret < 0)
+		goto out;
+
+	/* len == 0 would wake all */
+	range.len = ret;
+	if (!(uffdio_move.mode & UFFDIO_MOVE_MODE_DONTWAKE)) {
+		range.start = uffdio_move.dst;
+		wake_userfault(ctx, &range);
+	}
+	ret = range.len == uffdio_move.len ? 0 : -EAGAIN;
+out:
+	return ret;
+}
+
 static long userfaultfd_ioctl(struct file *file, unsigned cmd,
 			      unsigned long arg)
 {
@@ -1975,6 +2028,9 @@ static long userfaultfd_ioctl(struct file *file, unsigned cmd,
 		break;
 	case UFFDIO_CONTINUE:
 		ret = userfaultfd_continue(ctx, arg);
+		break;
+	case UFFDIO_MOVE:
+		ret = userfaultfd_move(ctx, arg);
 		break;
 	}
 	return ret;

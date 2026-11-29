@@ -710,3 +710,174 @@ ssize_t mcopy_continue(struct mm_struct *dst_mm, unsigned long start,
 			      mmap_changing);
 }
 
+
+static int move_pages_pte(struct mm_struct *mm, pmd_t *dst_pmd, pmd_t *src_pmd,
+			  struct vm_area_struct *dst_vma,
+			  struct vm_area_struct *src_vma,
+			  unsigned long dst_addr, unsigned long src_addr,
+			  __u64 mode)
+{
+	pte_t orig_src_pte, orig_dst_pte;
+	pte_t *src_pte, *dst_pte;
+	spinlock_t *src_ptl, *dst_ptl;
+	struct page *src_page;
+	int err = 0;
+
+	src_ptl = pte_lockptr(mm, src_pmd);
+	dst_ptl = pte_lockptr(mm, dst_pmd);
+
+	if (src_ptl == dst_ptl) {
+		spin_lock(src_ptl);
+	} else if (src_ptl < dst_ptl) {
+		spin_lock(src_ptl);
+		spin_lock_nested(dst_ptl, SINGLE_DEPTH_NESTING);
+	} else {
+		spin_lock(dst_ptl);
+		spin_lock_nested(src_ptl, SINGLE_DEPTH_NESTING);
+	}
+
+	src_pte = pte_offset_map(src_pmd, src_addr);
+	dst_pte = pte_offset_map(dst_pmd, dst_addr);
+
+	orig_dst_pte = *dst_pte;
+	if (!pte_none(orig_dst_pte)) {
+		err = -EEXIST;
+		goto out_unlock;
+	}
+
+	orig_src_pte = *src_pte;
+	if (pte_none(orig_src_pte)) {
+		if (!(mode & UFFDIO_MOVE_MODE_ALLOW_SRC_HOLES))
+			err = -ENOENT;
+		goto out_unlock;
+	}
+
+	if (!pte_present(orig_src_pte)) {
+		err = -EBUSY;
+		goto out_unlock;
+	}
+
+	src_page = vm_normal_page(src_vma, src_addr, orig_src_pte);
+	if (!src_page || PageCompound(src_page) || !PageAnon(src_page) ||
+	    PageKsm(src_page)) {
+		err = -EBUSY;
+		goto out_unlock;
+	}
+
+	if (!trylock_page(src_page)) {
+		err = -EBUSY;
+		goto out_unlock;
+	}
+
+	if (page_mapcount(src_page) != 1 || page_count(src_page) > 2) {
+		unlock_page(src_page);
+		err = -EBUSY;
+		goto out_unlock;
+	}
+
+	orig_src_pte = ptep_clear_flush(src_vma, src_addr, src_pte);
+	page_move_anon_rmap(src_page, dst_vma);
+	src_page->index = linear_page_index(dst_vma, dst_addr);
+
+	orig_dst_pte = mk_pte(src_page, dst_vma->vm_page_prot);
+	if (dst_vma->vm_flags & VM_WRITE)
+		orig_dst_pte = pte_mkwrite(pte_mkdirty(orig_dst_pte));
+	set_pte_at(mm, dst_addr, dst_pte, orig_dst_pte);
+
+	unlock_page(src_page);
+
+out_unlock:
+	pte_unmap(dst_pte);
+	pte_unmap(src_pte);
+	if (src_ptl == dst_ptl) {
+		spin_unlock(src_ptl);
+	} else {
+		spin_unlock(src_ptl);
+		spin_unlock(dst_ptl);
+	}
+	return err;
+}
+
+ssize_t move_pages(struct mm_struct *mm, unsigned long dst_start,
+		   unsigned long src_start, unsigned long len, __u64 mode)
+{
+	struct vm_area_struct *src_vma, *dst_vma;
+	unsigned long src_addr = src_start;
+	unsigned long dst_addr = dst_start;
+	ssize_t moved = 0;
+	int err = 0;
+
+	mmap_read_lock(mm);
+
+	dst_vma = find_vma(mm, dst_start);
+	if (!dst_vma || dst_start < dst_vma->vm_start ||
+	    dst_start + len > dst_vma->vm_end) {
+		err = -ENOENT;
+		goto out;
+	}
+
+	src_vma = find_vma(mm, src_start);
+	if (!src_vma || src_start < src_vma->vm_start ||
+	    src_start + len > src_vma->vm_end) {
+		err = -ENOENT;
+		goto out;
+	}
+
+	if (!vma_is_anonymous(dst_vma) || !vma_is_anonymous(src_vma) ||
+	    (dst_vma->vm_flags & VM_SHARED) || (src_vma->vm_flags & VM_SHARED)) {
+		err = -EINVAL;
+		goto out;
+	}
+
+	if (unlikely(anon_vma_prepare(dst_vma))) {
+		err = -ENOMEM;
+		goto out;
+	}
+
+	while (src_addr < src_start + len) {
+		pmd_t *src_pmd, *dst_pmd;
+
+		src_pmd = mm_find_pmd(mm, src_addr);
+		if (!src_pmd || pmd_none(*src_pmd)) {
+			if (!(mode & UFFDIO_MOVE_MODE_ALLOW_SRC_HOLES)) {
+				err = -ENOENT;
+				break;
+			}
+			src_addr += PAGE_SIZE;
+			dst_addr += PAGE_SIZE;
+			moved += PAGE_SIZE;
+			continue;
+		}
+
+		if (pmd_trans_huge(*src_pmd)) {
+			err = -EBUSY;
+			break;
+		}
+
+		dst_pmd = mm_alloc_pmd(mm, dst_addr);
+		if (!dst_pmd) {
+			err = -ENOMEM;
+			break;
+		}
+
+		if (pmd_none(*dst_pmd) &&
+		    unlikely(__pte_alloc(mm, dst_pmd, dst_addr))) {
+			err = -ENOMEM;
+			break;
+		}
+
+		err = move_pages_pte(mm, dst_pmd, src_pmd, dst_vma, src_vma,
+				     dst_addr, src_addr, mode);
+		if (err)
+			break;
+
+		src_addr += PAGE_SIZE;
+		dst_addr += PAGE_SIZE;
+		moved += PAGE_SIZE;
+		cond_resched();
+	}
+
+out:
+	mmap_read_unlock(mm);
+	return moved ? moved : err;
+}
