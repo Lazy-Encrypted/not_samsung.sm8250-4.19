@@ -30,6 +30,19 @@ enum kmsg_dump_reason {
 	KMSG_DUMP_POWEROFF,
 };
 
+static inline const char *kmsg_dump_reason_str(enum kmsg_dump_reason reason)
+{
+	switch (reason) {
+	case KMSG_DUMP_PANIC:	return "Panic";
+	case KMSG_DUMP_OOPS:	return "Oops";
+	case KMSG_DUMP_EMERG:	return "Emergency";
+	case KMSG_DUMP_RESTART:	return "Restart";
+	case KMSG_DUMP_HALT:	return "Halt";
+	case KMSG_DUMP_POWEROFF:	return "Poweroff";
+	default:		return "Unknown";
+	}
+}
+
 /**
  * struct kmsg_dumper - kernel crash message dumper structure
  * @list:	Entry in the dumper list (private)
