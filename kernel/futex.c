@@ -4242,3 +4242,212 @@ static int __init futex_init(void)
 	return 0;
 }
 core_initcall(futex_init);
+
+/*
+ * futex_waitv() - Wait on multiple futexes (backport from Linux 5.16/6.1)
+ */
+struct futex_vector {
+	struct futex_waitv w;
+	struct futex_q q;
+};
+
+static int futex_unqueue_multiple(struct futex_vector *v, int count)
+{
+	int ret = -1, i;
+
+	for (i = 0; i < count; i++) {
+		if (!unqueue_me(&v[i].q) && ret == -1)
+			ret = i;
+	}
+
+	return ret;
+}
+
+static int futex_wait_multiple_setup(struct futex_vector *vs, int count,
+				     int *woken)
+{
+	struct futex_hash_bucket *hb;
+	bool retry = false;
+	int ret, i;
+	u32 uval;
+
+	/*
+	 * Enqueuing multiple futexes: if any fails with -EFAULT, unqueue
+	 * previously queued ones, fault in the user page, and retry.
+	 */
+retry:
+	for (i = 0; i < count; i++) {
+		u32 __user *uaddr = (u32 __user *)(unsigned long)vs[i].w.uaddr;
+
+		if (retry) {
+			put_futex_key(&vs[i].q.key);
+			ret = get_futex_key(uaddr,
+					    !(vs[i].w.flags & FUTEX_PRIVATE_FLAG),
+					    &vs[i].q.key, FUTEX_READ);
+			if (unlikely(ret)) {
+				futex_unqueue_multiple(vs, i);
+				return ret;
+			}
+		}
+
+		hb = queue_lock(&vs[i].q);
+		ret = get_futex_value_locked(&uval, uaddr);
+		if (!ret) {
+			if (uval != vs[i].w.val) {
+				queue_unlock(hb);
+				*woken = futex_unqueue_multiple(vs, i);
+				return (*woken >= 0) ? 0 : -EWOULDBLOCK;
+			}
+			queue_me(&vs[i].q, hb);
+			continue;
+		}
+
+		queue_unlock(hb);
+		*woken = futex_unqueue_multiple(vs, i);
+		if (*woken >= 0)
+			return 0;
+
+		ret = get_user(uval, uaddr);
+		if (ret)
+			return ret;
+
+		retry = true;
+		goto retry;
+	}
+
+	return 1;
+}
+
+static int futex_wait_multiple(struct futex_vector *vs, unsigned int count,
+			       struct hrtimer_sleeper *to)
+{
+	int ret, hint = 0;
+
+	if (to)
+		hrtimer_start_expires(&to->timer, HRTIMER_MODE_ABS);
+
+	while (1) {
+		ret = futex_wait_multiple_setup(vs, count, &hint);
+		if (ret <= 0) {
+			if (ret < 0)
+				return ret;
+			return hint;
+		}
+
+		set_current_state(TASK_INTERRUPTIBLE);
+		if (to && !to->task) {
+			__set_current_state(TASK_RUNNING);
+			ret = futex_unqueue_multiple(vs, count);
+			return (ret >= 0) ? ret : -ETIMEDOUT;
+		}
+
+		freezable_schedule();
+
+		ret = futex_unqueue_multiple(vs, count);
+		if (ret >= 0)
+			return ret;
+
+		if (to && !to->task)
+			return -ETIMEDOUT;
+
+		if (signal_pending(current))
+			return -ERESTARTSYS;
+	}
+}
+
+static int futex_parse_waitv(struct futex_vector *futexv,
+			     struct futex_waitv __user *uwaiters,
+			     unsigned int nr_futexes)
+{
+	struct futex_waitv aux;
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < nr_futexes; i++) {
+		if (copy_from_user(&aux, &uwaiters[i], sizeof(aux)))
+			return -EFAULT;
+
+		if ((aux.flags & ~(FUTEX_32 | FUTEX_PRIVATE_FLAG)) ||
+		    !(aux.flags & FUTEX_32) || aux.__reserved)
+			return -EINVAL;
+
+		if (aux.val > U32_MAX)
+			return -EINVAL;
+
+		futexv[i].w = aux;
+		futexv[i].q.key = FUTEX_KEY_INIT;
+		futexv[i].q.bitset = FUTEX_BITSET_MATCH_ANY;
+
+		ret = get_futex_key((u32 __user *)(unsigned long)aux.uaddr,
+				    !(aux.flags & FUTEX_PRIVATE_FLAG),
+				    &futexv[i].q.key, FUTEX_READ);
+		if (unlikely(ret)) {
+			while (i--)
+				put_futex_key(&futexv[i].q.key);
+			return ret;
+		}
+	}
+
+	return 0;
+}
+
+SYSCALL_DEFINE5(futex_waitv, struct futex_waitv __user *, waiters,
+		unsigned int, nr_futexes, unsigned int, flags,
+		struct timespec __user *, timeout, clockid_t, clockid)
+{
+	struct hrtimer_sleeper to, *timeout_ptr = NULL;
+	struct futex_vector *futexv;
+	struct timespec64 ts;
+	ktime_t time;
+	unsigned int i;
+	int ret;
+
+	if (flags)
+		return -EINVAL;
+
+	if (!nr_futexes || nr_futexes > FUTEX_WAITV_MAX || !waiters)
+		return -EINVAL;
+
+	if (timeout) {
+		int tflags = 0;
+
+		if (clockid == CLOCK_REALTIME)
+			tflags |= FLAGS_CLOCKRT;
+		else if (clockid != CLOCK_MONOTONIC)
+			return -EINVAL;
+
+		if (get_timespec64(&ts, timeout))
+			return -EFAULT;
+
+		if (!timespec64_valid(&ts))
+			return -EINVAL;
+
+		time = timespec64_to_ktime(ts);
+		timeout_ptr = futex_setup_timer(&time, &to, tflags,
+						current->timer_slack_ns);
+	}
+
+	futexv = kcalloc(nr_futexes, sizeof(*futexv), GFP_KERNEL);
+	if (!futexv) {
+		ret = -ENOMEM;
+		goto out_timer;
+	}
+
+	ret = futex_parse_waitv(futexv, waiters, nr_futexes);
+	if (ret)
+		goto out_free;
+
+	ret = futex_wait_multiple(futexv, nr_futexes, timeout_ptr);
+
+	for (i = 0; i < nr_futexes; i++)
+		put_futex_key(&futexv[i].q.key);
+
+out_free:
+	kfree(futexv);
+out_timer:
+	if (timeout_ptr) {
+		hrtimer_cancel(&timeout_ptr->timer);
+		destroy_hrtimer_on_stack(&timeout_ptr->timer);
+	}
+	return ret;
+}
