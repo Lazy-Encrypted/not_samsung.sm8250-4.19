@@ -691,7 +691,7 @@ emit_bswap_uxt:
 		emit(A64_B(jmp_offset), ctx);
 		break;
 	case BPF_JMP32 | BPF_JA:
-		jmp_offset = bpf2a64_offset(i, imm, ctx);
+		jmp_offset = bpf2a64_offset(i + imm, i, ctx);
 		check_imm26(jmp_offset);
 		emit(A64_B(jmp_offset), ctx);
 		break;
