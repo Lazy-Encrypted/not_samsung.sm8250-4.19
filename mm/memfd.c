@@ -339,6 +339,7 @@ SYSCALL_DEFINE2(memfd_create,
 			goto err_fd;
 		}
 		inode->i_mode &= ~0111;
+		*file_seals &= ~F_SEAL_SEAL;
 		*file_seals |= F_SEAL_EXEC;
 	}
 
