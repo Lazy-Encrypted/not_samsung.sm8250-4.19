@@ -306,10 +306,8 @@ struct ipcc_mbox_chan {
  * Function Prototypes
  * -------------------------------------------------------------------------
  */
-#ifdef CONFIG_DEBUG_FS
-int npu_debugfs_init(struct npu_device *npu_dev);
-void npu_debugfs_deinit(struct npu_device *npu_dev);
-#endif
+static inline int npu_debugfs_init(struct npu_device *npu_dev) { return 0; }
+static inline void npu_debugfs_deinit(struct npu_device *npu_dev) {}
 
 int npu_enable_core_power(struct npu_device *npu_dev);
 void npu_disable_core_power(struct npu_device *npu_dev);
