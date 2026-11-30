@@ -1384,8 +1384,6 @@ struct task_struct {
 #endif
 #ifdef CONFIG_SECURITY
 	/* Used by LSM modules for access restriction: */
-	struct io_uring_task		*io_uring;
-	void				*worker_private;
 	void				*security;
 #endif
 	/* task is frozen/stopped (used by the cgroup freezer) */
@@ -2199,8 +2197,4 @@ unsigned long sched_cpu_util(int cpu);
 
 #include <linux/sched_assist.h>
 
-#endif
-
-#ifndef PF_IO_WORKER
-#define PF_IO_WORKER 0x00000010
 #endif

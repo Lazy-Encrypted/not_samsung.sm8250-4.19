@@ -108,7 +108,7 @@ static inline bool arch_validate_prot(unsigned long prot, unsigned long addr)
 #define _calc_vm_trans(x, bit1, bit2) \
   ((!(bit1) || !(bit2)) ? 0 : \
   ((bit1) <= (bit2) ? ((x) & (bit1)) * ((bit2) / (bit1)) \
-   : ((bit2) ? (((x) & (bit1)) / ((bit1) / ((bit2) ? (bit2) : 1))) : 0)))
+   : ((x) & (bit1)) / ((bit1) / (bit2))))
 
 /*
  * Combine the mmap "prot" argument into "vm_flags" used internally.

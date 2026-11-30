@@ -852,8 +852,6 @@ void profile_task_exit(struct task_struct *tsk)
 
 void dead_special_task(void);
 
-#include <linux/io_uring.h>
-
 void __noreturn do_exit(long code)
 {
 	struct task_struct *tsk = current;
@@ -958,7 +956,6 @@ void __noreturn do_exit(long code)
 
 	exit_sem(tsk);
 	exit_shm(tsk);
-	io_uring_files_cancel();
 	exit_files(tsk);
 	exit_fs(tsk);
 	if (group_dead)
