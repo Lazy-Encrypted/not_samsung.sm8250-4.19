@@ -19,6 +19,8 @@ source "net/Kconfig"
 
 source "drivers/Kconfig"
 
+source "io_uring/Kconfig"
+
 source "fs/Kconfig"
 
 source "security/Kconfig"

@@ -446,8 +446,11 @@ void put_task_stack(struct task_struct *tsk)
 }
 #endif
 
+#include <linux/io_uring.h>
+
 void free_task(struct task_struct *tsk)
 {
+	io_uring_free(tsk);
 	cpufreq_task_times_exit(tsk);
 	scs_release(tsk);
 
@@ -2174,6 +2177,7 @@ static __latent_entropy struct task_struct *copy_process(
 	p->pdeath_signal = 0;
 	INIT_LIST_HEAD(&p->thread_group);
 	p->task_works = NULL;
+	p->io_uring = NULL;
 
 	cgroup_threadgroup_change_begin(current);
 	/*
@@ -2528,6 +2532,16 @@ long do_fork(unsigned long clone_flags,
 		return -EINVAL;
 
 	return _do_fork(&args);
+}
+#endif
+
+
+#ifdef CONFIG_IO_URING
+struct task_struct *create_io_thread(int (*fn)(void *), void *arg, int node)
+{
+	unsigned long f = CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_IO;
+	struct kernel_clone_args a = { .flags = ((lower_32_bits(f)|CLONE_VM|CLONE_UNTRACED)&~CSIGNAL), .exit_signal = (lower_32_bits(f)&CSIGNAL), .stack = (unsigned long)fn, .stack_size = (unsigned long)arg };
+	return copy_process(NULL, 0, node, &a);
 }
 #endif
 

@@ -25,7 +25,7 @@ static struct callback_head work_exited; /* all we need is ->next == NULL */
  * 0 if succeeds or -ESRCH.
  */
 int
-task_work_add(struct task_struct *task, struct callback_head *work, bool notify)
+task_work_add(struct task_struct *task, struct callback_head *work, enum task_work_notify_mode notify)
 {
 	struct callback_head *head;
 
@@ -36,8 +36,11 @@ task_work_add(struct task_struct *task, struct callback_head *work, bool notify)
 		work->next = head;
 	} while (cmpxchg(&task->task_works, head, work) != head);
 
-	if (notify)
+	if (notify) {
 		set_notify_resume(task);
+		if (notify >= TWA_SIGNAL)
+			wake_up_state(task, TASK_INTERRUPTIBLE);
+	}
 	return 0;
 }
 
@@ -125,4 +128,26 @@ void task_work_run(void)
 			cond_resched();
 		} while (work);
 	}
+}
+
+struct callback_head *
+task_work_cancel_match(struct task_struct *task,
+		       bool (*match)(struct callback_head *, void *data),
+		       void *data)
+{
+	struct callback_head **pprev = &task->task_works;
+	struct callback_head *work;
+	unsigned long flags;
+
+	if (likely(!task_work_pending(task)))
+		return NULL;
+	raw_spin_lock_irqsave(&task->pi_lock, flags);
+	while ((work = READ_ONCE(*pprev))) {
+		if (!match(work, data))
+			pprev = &work->next;
+		else if (cmpxchg(pprev, work, work->next) == work)
+			break;
+	}
+	raw_spin_unlock_irqrestore(&task->pi_lock, flags);
+	return work;
 }
