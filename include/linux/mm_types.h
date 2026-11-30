@@ -9,6 +9,7 @@
 #include <linux/list.h>
 #include <linux/spinlock.h>
 #include <linux/rbtree.h>
+#include <linux/maple_tree.h>
 #include <linux/rwsem.h>
 #include <linux/completion.h>
 #include <linux/cpumask.h>
@@ -351,6 +352,13 @@ struct vm_area_struct {
 	struct mempolicy *vm_policy;	/* NUMA policy for the VMA */
 #endif
 	struct vm_userfaultfd_ctx vm_userfaultfd_ctx;
+#ifdef CONFIG_PER_VMA_LOCK
+	/* Flag to indicate areas detached from mm->mm_mt and locked for write */
+	bool detached;
+	int vm_lock_seq;
+	struct rw_semaphore vm_lock;
+	struct rcu_head vm_rcu;
+#endif
 
 	ANDROID_KABI_RESERVE(1);
 	ANDROID_KABI_RESERVE(2);
@@ -420,9 +428,9 @@ struct mm_struct {
 					     * counters
 					     */
 		struct rw_semaphore mmap_lock;
-#ifdef CONFIG_SPECULATIVE_PAGE_FAULT
-		rwlock_t mm_rb_lock;
-		unsigned int mm_seq;
+		struct maple_tree mm_mt;
+#ifdef CONFIG_PER_VMA_LOCK
+		int mm_lock_seq;
 #endif
 
 		struct list_head mmlist; /* List of maybe swapped mm's.	These

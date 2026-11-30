@@ -119,6 +119,7 @@ static int kernel_init(void *);
 
 extern void init_IRQ(void);
 extern void radix_tree_init(void);
+extern void maple_tree_init(void);
 
 #ifdef CONFIG_DEFERRED_INITCALLS
 extern initcall_entry_t __deferred_initcall_start[], __deferred_initcall_end[];
@@ -712,6 +713,7 @@ asmlinkage __visible void __init start_kernel(void)
 		 "Interrupts were enabled *very* early, fixing it\n"))
 		local_irq_disable();
 	radix_tree_init();
+	maple_tree_init();
 
 	/*
 	 * Set up housekeeping before setting up workqueues to allow the unbound

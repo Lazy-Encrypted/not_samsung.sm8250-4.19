@@ -376,6 +376,7 @@ extern pgprot_t protection_map[16];
 #define FAULT_FLAG_INSTRUCTION  		0x100
 #define FAULT_FLAG_INTERRUPTIBLE		0x200
 #define FAULT_FLAG_PREFAULT_OLD			0x400
+#define FAULT_FLAG_VMA_LOCK			0x800
 
 /*
  * The default fault flags that should be used by most of the
@@ -556,6 +557,7 @@ static inline void vma_init(struct vm_area_struct *vma, struct mm_struct *mm)
 	vma->vm_mm = mm;
 	vma->vm_ops = &dummy_vm_ops;
 	INIT_LIST_HEAD(&vma->anon_vma_chain);
+	vma_lock_init(vma);
 }
 
 static inline void vma_set_anonymous(struct vm_area_struct *vma)
@@ -1508,16 +1510,14 @@ int invalidate_inode_page(struct page *page);
 #ifdef CONFIG_MMU
 extern vm_fault_t handle_mm_fault(struct vm_area_struct *vma,
 			unsigned long address, unsigned int flags);
-#ifdef CONFIG_SPECULATIVE_PAGE_FAULT
-extern vm_fault_t __handle_speculative_fault(struct mm_struct *mm,
-			unsigned long address, unsigned int flags,
-			unsigned long vm_flags);
+#ifdef CONFIG_PER_VMA_LOCK
+struct vm_area_struct *lock_vma_under_rcu(struct mm_struct *mm,
+					  unsigned long address);
 #else
-static inline vm_fault_t __handle_speculative_fault(struct mm_struct *mm,
-			unsigned long address, unsigned int flags,
-			unsigned long vm_flags)
+static inline struct vm_area_struct *lock_vma_under_rcu(struct mm_struct *mm,
+							unsigned long address)
 {
-	return VM_FAULT_RETRY;
+	return NULL;
 }
 #endif
 extern int fixup_user_fault(struct task_struct *tsk, struct mm_struct *mm,

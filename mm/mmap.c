@@ -452,14 +452,11 @@ static __always_inline void vma_rb_erase_ignore(struct vm_area_struct *vma,
 	validate_mm_rb(root, ignore);
 
 	{
-#ifdef CONFIG_SPECULATIVE_PAGE_FAULT
 		struct mm_struct *mm = container_of(root, struct mm_struct, mm_rb);
-		write_lock(&mm->mm_rb_lock);
-#endif
+		MA_STATE(mas, &mm->mm_mt, vma->vm_start, vma->vm_end - 1);
+		vma_mark_detached(vma, true);
+		mas_store_gfp(&mas, NULL, GFP_ATOMIC);
 		__vma_rb_erase(vma, root);
-#ifdef CONFIG_SPECULATIVE_PAGE_FAULT
-		write_unlock(&mm->mm_rb_lock);
-#endif
 	}
 }
 
@@ -473,14 +470,11 @@ static __always_inline void vma_rb_erase(struct vm_area_struct *vma,
 	validate_mm_rb(root, vma);
 
 	{
-#ifdef CONFIG_SPECULATIVE_PAGE_FAULT
 		struct mm_struct *mm = container_of(root, struct mm_struct, mm_rb);
-		write_lock(&mm->mm_rb_lock);
-#endif
+		MA_STATE(mas, &mm->mm_mt, vma->vm_start, vma->vm_end - 1);
+		vma_mark_detached(vma, true);
+		mas_store_gfp(&mas, NULL, GFP_ATOMIC);
 		__vma_rb_erase(vma, root);
-#ifdef CONFIG_SPECULATIVE_PAGE_FAULT
-		write_unlock(&mm->mm_rb_lock);
-#endif
 	}
 }
 
@@ -596,16 +590,16 @@ void __vma_link_rb(struct mm_struct *mm, struct vm_area_struct *vma,
 	 * immediately update the gap to the correct value. Finally we
 	 * rebalance the rbtree after all augmented values have been set.
 	 */
-#ifdef CONFIG_SPECULATIVE_PAGE_FAULT
-	write_lock(&mm->mm_rb_lock);
-#endif
+	vma_start_write(vma);
 	rb_link_node(&vma->vm_rb, rb_parent, rb_link);
 	vma->rb_subtree_gap = 0;
 	vma_gap_update(vma);
 	vma_rb_insert(vma, &mm->mm_rb);
-#ifdef CONFIG_SPECULATIVE_PAGE_FAULT
-	write_unlock(&mm->mm_rb_lock);
-#endif
+	{
+		MA_STATE(mas, &mm->mm_mt, vma->vm_start, vma->vm_end - 1);
+		vma->detached = false;
+		mas_store_gfp(&mas, vma, GFP_ATOMIC);
+	}
 }
 
 static void __vma_link_file(struct vm_area_struct *vma)
@@ -853,18 +847,43 @@ again:
 			vma_interval_tree_remove(next, root);
 	}
 
-	if (start != vma->vm_start) {
-		vma->vm_start = start;
-		start_changed = true;
-	}
-	if (end != vma->vm_end) {
-		vma->vm_end = end;
-		end_changed = true;
-	}
-	vma->vm_pgoff = pgoff;
-	if (adjust_next) {
-		next->vm_start += adjust_next << PAGE_SHIFT;
-		next->vm_pgoff += adjust_next;
+	vma_start_write(vma);
+	if (next)
+		vma_start_write(next);
+	if (insert)
+		vma_start_write(insert);
+	{
+		unsigned long old_v_start = vma->vm_start, old_v_end = vma->vm_end;
+		unsigned long old_n_start = adjust_next ? next->vm_start : 0;
+		unsigned long old_n_end = adjust_next ? next->vm_end : 0;
+
+		if (start != vma->vm_start) {
+			vma->vm_start = start;
+			start_changed = true;
+		}
+		if (end != vma->vm_end) {
+			vma->vm_end = end;
+			end_changed = true;
+		}
+		vma->vm_pgoff = pgoff;
+		if (adjust_next) {
+			next->vm_start += adjust_next << PAGE_SHIFT;
+			next->vm_pgoff += adjust_next;
+		}
+		if (start_changed || end_changed) {
+			MA_STATE(mas, &mm->mm_mt, old_v_start, old_v_end - 1);
+			mas_store_gfp(&mas, NULL, GFP_ATOMIC);
+		}
+		if (adjust_next) {
+			MA_STATE(mas_n, &mm->mm_mt, old_n_start, old_n_end - 1);
+			mas_store_gfp(&mas_n, NULL, GFP_ATOMIC);
+			mas_set_range(&mas_n, next->vm_start, next->vm_end - 1);
+			mas_store_gfp(&mas_n, next, GFP_ATOMIC);
+		}
+		if (start_changed || end_changed) {
+			MA_STATE(mas_v, &mm->mm_mt, vma->vm_start, vma->vm_end - 1);
+			mas_store_gfp(&mas_v, vma, GFP_ATOMIC);
+		}
 	}
 
 	if (root) {
@@ -3201,9 +3220,11 @@ void exit_mmap(struct mm_struct *mm)
 	tlb_finish_mmu(&tlb, 0, -1);
 
 	/* Walk the list again, actually closing and freeing it. */
+	__mt_destroy(&mm->mm_mt);
 	while (vma) {
 		if (vma->vm_flags & VM_ACCOUNT)
 			nr_accounted += vma_pages(vma);
+		vma_mark_detached(vma, true);
 		vma = remove_vma(vma);
 		cond_resched();
 	}

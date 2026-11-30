@@ -515,11 +515,25 @@ static int __kprobes do_page_fault(unsigned long addr, unsigned int esr,
 
 	perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS, 1, regs, addr);
 
-	if (IS_ENABLED(CONFIG_SPECULATIVE_PAGE_FAULT) && user_mode(regs)) {
-		fault = __handle_speculative_fault(mm, addr, mm_flags, vm_flags);
-		if (!(fault & VM_FAULT_RETRY))
-			goto done;
+#ifdef CONFIG_PER_VMA_LOCK
+	if (mm_flags & FAULT_FLAG_USER) {
+		struct vm_area_struct *vma = lock_vma_under_rcu(mm, addr);
+
+		if (vma) {
+			if (!(vma->vm_flags & vm_flags)) {
+				vma_end_read(vma);
+			} else {
+				fault = handle_mm_fault(vma, addr & PAGE_MASK,
+							mm_flags | FAULT_FLAG_VMA_LOCK);
+				if (!(fault & VM_FAULT_RETRY)) {
+					vma_end_read(vma);
+					major |= fault & VM_FAULT_MAJOR;
+					goto done;
+				}
+			}
+		}
 	}
+#endif
 
 	/*
 	 * As per x86, we may deadlock here. However, since the kernel only
