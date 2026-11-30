@@ -4599,6 +4599,10 @@ static void __init rcu_dump_rcu_node_tree(void)
 
 struct workqueue_struct *rcu_gp_wq;
 struct workqueue_struct *rcu_par_gp_wq;
+#ifdef CONFIG_RCU_EXP_KTHREAD
+struct kthread_worker *rcu_exp_gp_kthread_worker;
+struct kthread_worker *rcu_exp_par_gp_kthread_worker;
+#endif
 
 static void __init kfree_rcu_batch_init(void)
 {
@@ -4662,6 +4666,29 @@ void __init rcu_init(void)
 	else
 		qovld_calc = qovld;
 }
+
+#ifdef CONFIG_RCU_EXP_KTHREAD
+static int __init rcu_spawn_exp_kthreads(void)
+{
+	struct sched_param param = { .sched_priority = 1 };
+
+	rcu_exp_gp_kthread_worker = kthread_create_worker(0, "rcu_exp_gp_kthread");
+	if (WARN_ON(IS_ERR(rcu_exp_gp_kthread_worker))) {
+		rcu_exp_gp_kthread_worker = NULL;
+		return 0;
+	}
+	sched_setscheduler_nocheck(rcu_exp_gp_kthread_worker->task, SCHED_FIFO, &param);
+
+	rcu_exp_par_gp_kthread_worker = kthread_create_worker(0, "rcu_exp_par_gp_kthread");
+	if (WARN_ON(IS_ERR(rcu_exp_par_gp_kthread_worker))) {
+		rcu_exp_par_gp_kthread_worker = NULL;
+		return 0;
+	}
+	sched_setscheduler_nocheck(rcu_exp_par_gp_kthread_worker->task, SCHED_FIFO, &param);
+	return 0;
+}
+early_initcall(rcu_spawn_exp_kthreads);
+#endif
 
 #include "tree_stall.h"
 #include "tree_exp.h"

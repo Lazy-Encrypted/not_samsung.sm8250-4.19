@@ -334,7 +334,11 @@ fastpath:
  * Select the CPUs within the specified rcu_node that the upcoming
  * expedited grace period needs to wait for.
  */
+#ifdef CONFIG_RCU_EXP_KTHREAD
+static void sync_rcu_exp_select_node_cpus(struct kthread_work *wp)
+#else
 static void sync_rcu_exp_select_node_cpus(struct work_struct *wp)
+#endif
 {
 	int cpu;
 	unsigned long flags;
@@ -423,7 +427,9 @@ retry_ipi:
  */
 static void sync_rcu_exp_select_cpus(void)
 {
+#ifndef CONFIG_RCU_EXP_KTHREAD
 	int cpu;
+#endif
 	struct rcu_node *rnp;
 
 	trace_rcu_exp_grace_period(rcu_state.name, rcu_exp_gp_seq_endval(), TPS("reset"));
@@ -435,6 +441,16 @@ static void sync_rcu_exp_select_cpus(void)
 		rnp->exp_need_flush = false;
 		if (!READ_ONCE(rnp->expmask))
 			continue; /* Avoid early boot non-existent wq. */
+#ifdef CONFIG_RCU_EXP_KTHREAD
+		if (!READ_ONCE(rcu_exp_par_gp_kthread_worker) ||
+		    rcu_scheduler_active != RCU_SCHEDULER_RUNNING ||
+		    rcu_is_last_leaf_node(rnp)) {
+			sync_rcu_exp_select_node_cpus(&rnp->rew.rew_work);
+			continue;
+		}
+		kthread_init_work(&rnp->rew.rew_work, sync_rcu_exp_select_node_cpus);
+		kthread_queue_work(rcu_exp_par_gp_kthread_worker, &rnp->rew.rew_work);
+#else
 		if (!READ_ONCE(rcu_par_gp_wq) ||
 		    rcu_scheduler_active != RCU_SCHEDULER_RUNNING ||
 		    rcu_is_last_leaf_node(rnp)) {
@@ -450,13 +466,18 @@ static void sync_rcu_exp_select_cpus(void)
 		else
 			cpu += rnp->grplo;
 		queue_work_on(cpu, rcu_par_gp_wq, &rnp->rew.rew_work);
+#endif
 		rnp->exp_need_flush = true;
 	}
 
 	/* Wait for workqueue jobs (if any) to complete. */
 	rcu_for_each_leaf_node(rnp)
 		if (rnp->exp_need_flush)
+#ifdef CONFIG_RCU_EXP_KTHREAD
+			kthread_flush_work(&rnp->rew.rew_work);
+#else
 			flush_work(&rnp->rew.rew_work);
+#endif
 }
 
 /*
@@ -627,7 +648,11 @@ static void rcu_exp_sel_wait_wake(unsigned long s)
 /*
  * Work-queue handler to drive an expedited grace period forward.
  */
+#ifdef CONFIG_RCU_EXP_KTHREAD
+static void wait_rcu_exp_gp(struct kthread_work *wp)
+#else
 static void wait_rcu_exp_gp(struct work_struct *wp)
+#endif
 {
 	struct rcu_exp_work *rewp;
 
@@ -852,8 +877,17 @@ void synchronize_rcu_expedited(void)
 	} else {
 		/* Marshall arguments & schedule the expedited grace period. */
 		rew.rew_s = s;
+#ifdef CONFIG_RCU_EXP_KTHREAD
+		if (rcu_exp_gp_kthread_worker) {
+			kthread_init_work(&rew.rew_work, wait_rcu_exp_gp);
+			kthread_queue_work(rcu_exp_gp_kthread_worker, &rew.rew_work);
+		} else {
+			rcu_exp_sel_wait_wake(s);
+		}
+#else
 		INIT_WORK_ONSTACK(&rew.rew_work, wait_rcu_exp_gp);
 		queue_work(rcu_gp_wq, &rew.rew_work);
+#endif
 	}
 
 	/* Wait for expedited grace period to complete. */
@@ -865,7 +899,9 @@ void synchronize_rcu_expedited(void)
 	/* Let the next expedited grace period start. */
 	mutex_unlock(&rcu_state.exp_mutex);
 
+#ifndef CONFIG_RCU_EXP_KTHREAD
 	if (likely(!boottime))
 		destroy_work_on_stack(&rew.rew_work);
+#endif
 }
 EXPORT_SYMBOL_GPL(synchronize_rcu_expedited);

@@ -267,6 +267,14 @@ config TASKS_TRACE_RCU_READ_MB
 	  Say N here if you hate read-side memory barriers.
 	  Take the default if you are unsure.
 
+config RCU_EXP_KTHREAD
+	bool "Perform RCU expedited grace periods in a kthread"
+	depends on RCU_BOOST || PREEMPT_RT || !PREEMPT_COUNT || ARCH_KONA
+	default y
+	help
+	  Use this option to run expedited RCU grace periods in a dedicated
+	  real-time kthread (SCHED_FIFO prio 1) instead of a workqueue.
+
 config RCU_LAZY
 	bool "RCU callback lazy invocation functionality"
 	depends on RCU_NOCB_CPU
