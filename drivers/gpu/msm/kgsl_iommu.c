@@ -225,10 +225,10 @@ static void kgsl_iommu_add_global(struct kgsl_mmu *mmu,
 	if (memdesc->gpuaddr != 0)
 		return;
 
-	if (WARN_ON(global_pt_count >= GLOBAL_PT_ENTRIES))
+	if (unlikely(WARN_ON(global_pt_count >= GLOBAL_PT_ENTRIES)))
 		return;
 
-	if (WARN_ON(size > KGSL_IOMMU_GLOBAL_MEM_SIZE))
+	if (unlikely(WARN_ON(size > KGSL_IOMMU_GLOBAL_MEM_SIZE)))
 		return;
 
 	if (memdesc->priv & KGSL_MEMDESC_RANDOM) {
@@ -247,7 +247,7 @@ static void kgsl_iommu_add_global(struct kgsl_mmu *mmu,
 		start--;
 	}
 
-	if (WARN_ON(start < 0))
+	if (unlikely(WARN_ON(start < 0)))
 		return;
 
 	memdesc->gpuaddr =
@@ -985,7 +985,7 @@ static u64 kgsl_iommu_get_ttbr0(struct kgsl_pagetable *pt)
 {
 	struct kgsl_iommu_pt *iommu_pt = pt ? pt->priv : NULL;
 
-	if (WARN_ON(!iommu_pt))
+	if (unlikely(WARN_ON(!iommu_pt)))
 		return 0;
 
 	return iommu_pt->ttbr0;
@@ -1011,7 +1011,7 @@ static u32 kgsl_iommu_get_contextidr(struct kgsl_pagetable *pt)
 {
 	struct kgsl_iommu_pt *iommu_pt = pt ? pt->priv : NULL;
 
-	if (WARN_ON(!iommu_pt))
+	if (unlikely(WARN_ON(!iommu_pt)))
 		return 0;
 
 	return iommu_pt->contextidr;
@@ -2554,7 +2554,7 @@ static int kgsl_iommu_get_gpuaddr(struct kgsl_pagetable *pagetable,
 	u64 start, end, size;
 	unsigned int align;
 
-	if (WARN_ON(kgsl_memdesc_use_cpu_map(memdesc)))
+	if (unlikely(WARN_ON(kgsl_memdesc_use_cpu_map(memdesc))))
 		return -EINVAL;
 
 	if (memdesc->flags & KGSL_MEMFLAGS_SECURE &&

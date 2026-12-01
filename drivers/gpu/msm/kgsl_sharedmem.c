@@ -483,13 +483,13 @@ static int kgsl_page_alloc_vmfault(struct kgsl_memdesc *memdesc,
 
 	offset = vmf->address - vma->vm_start;
 
-	if (offset >= memdesc->size)
+	if (unlikely(offset >= memdesc->size))
 		return VM_FAULT_SIGBUS;
 
 	pgoff = offset >> PAGE_SHIFT;
 
 	spin_lock(&memdesc->lock);
-	if (memdesc->pages[pgoff]) {
+	if (likely(memdesc->pages[pgoff])) {
 		page = memdesc->pages[pgoff];
 		get_page(page);
 	}
@@ -690,9 +690,9 @@ static int kgsl_contiguous_vmfault(struct kgsl_memdesc *memdesc,
 	pfn = (memdesc->physaddr >> PAGE_SHIFT) + offset;
 	ret = vm_insert_pfn(vma, (unsigned long) vmf->address, pfn);
 
-	if (ret == -ENOMEM || ret == -EAGAIN)
+	if (unlikely(ret == -ENOMEM || ret == -EAGAIN))
 		return VM_FAULT_OOM;
-	else if (ret == -EFAULT)
+	else if (unlikely(ret < 0 && ret != -EBUSY))
 		return VM_FAULT_SIGBUS;
 
 	return VM_FAULT_NOPAGE;
@@ -751,8 +751,7 @@ static void _dma_cache_op(struct device *dev, struct page *page,
 
 	switch (op) {
 	case KGSL_CACHE_OP_FLUSH:
-		dma_sync_sg_for_device(dev, &sgl, 1, DMA_TO_DEVICE);
-		dma_sync_sg_for_device(dev, &sgl, 1, DMA_FROM_DEVICE);
+		dma_sync_sg_for_device(dev, &sgl, 1, DMA_BIDIRECTIONAL);
 		break;
 	case KGSL_CACHE_OP_CLEAN:
 		dma_sync_sg_for_device(dev, &sgl, 1, DMA_TO_DEVICE);

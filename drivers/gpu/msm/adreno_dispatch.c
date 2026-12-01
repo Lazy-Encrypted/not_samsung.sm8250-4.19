@@ -1389,8 +1389,9 @@ int adreno_dispatcher_queue_cmds(struct kgsl_device_private *dev_priv,
 	if (ret)
 		return ret;
 
-	/* wait for the suspend gate */
-	wait_for_completion(&device->halt_gate);
+	/* wait for the suspend gate (lockless fast-path when gate is open) */
+	if (unlikely(!READ_ONCE(device->halt_gate.done)))
+		wait_for_completion(&device->halt_gate);
 
 	spin_lock(&drawctxt->lock);
 
@@ -2537,14 +2538,16 @@ static void adreno_dispatcher_work(struct kthread_work *work)
 	 * As long as there are inflight commands, process retired comamnds from
 	 * all drawqueues
 	 */
-	for (i = 0; i < adreno_dev->num_ringbuffers; i++) {
-		struct adreno_dispatcher_drawqueue *drawqueue =
-			DRAWQUEUE(&adreno_dev->ringbuffers[i]);
+	if (likely(dispatcher->inflight > 0)) {
+		for (i = 0; i < adreno_dev->num_ringbuffers; i++) {
+			struct adreno_dispatcher_drawqueue *drawqueue =
+				DRAWQUEUE(&adreno_dev->ringbuffers[i]);
 
-		count += adreno_dispatch_process_drawqueue(adreno_dev,
-			drawqueue);
-		if (dispatcher->inflight == 0)
-			break;
+			count += adreno_dispatch_process_drawqueue(adreno_dev,
+				drawqueue);
+			if (dispatcher->inflight == 0)
+				break;
+		}
 	}
 
 	kgsl_process_event_groups(device);
