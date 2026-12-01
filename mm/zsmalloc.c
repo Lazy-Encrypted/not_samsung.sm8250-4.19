@@ -382,9 +382,21 @@ static void zspage_read_lock(struct zspage *zspage)
 
 	rwsem_acquire_read(&zsl->dep_map, 0, 0, _RET_IP_);
 
-	spin_lock(&zsl->lock);
-	zsl->cnt++;
-	spin_unlock(&zsl->lock);
+	{
+		int cnt = atomic_read(&zsl->cnt), old;
+
+		for (;;) {
+			if (unlikely(cnt == ZS_PAGE_WRLOCKED)) {
+				cpu_relax();
+				cnt = atomic_read(&zsl->cnt);
+				continue;
+			}
+			old = atomic_cmpxchg_acquire(&zsl->cnt, cnt, cnt + 1);
+			if (likely(old == cnt))
+				break;
+			cnt = old;
+		}
+	}
 
 	lock_acquired(&zsl->dep_map, _RET_IP_);
 }
@@ -395,9 +407,7 @@ static void zspage_read_unlock(struct zspage *zspage)
 
 		rwsem_release(&zsl->dep_map, 1);
 
-	spin_lock(&zsl->lock);
-	zsl->cnt--;
-	spin_unlock(&zsl->lock);
+	atomic_dec_return_release(&zsl->cnt);
 }
 
 static __must_check bool zspage_write_trylock(struct zspage *zspage)
@@ -405,8 +415,8 @@ static __must_check bool zspage_write_trylock(struct zspage *zspage)
 	struct zspage_lock *zsl = &zspage->zsl;
 
 	spin_lock(&zsl->lock);
-	if (zsl->cnt == ZS_PAGE_UNLOCKED) {
-		zsl->cnt = ZS_PAGE_WRLOCKED;
+	if (atomic_cmpxchg_acquire(&zsl->cnt, ZS_PAGE_UNLOCKED,
+				   ZS_PAGE_WRLOCKED) == ZS_PAGE_UNLOCKED) {
 		rwsem_acquire(&zsl->dep_map, 0, 1, _RET_IP_);
 		lock_acquired(&zsl->dep_map, _RET_IP_);
 		return true;
