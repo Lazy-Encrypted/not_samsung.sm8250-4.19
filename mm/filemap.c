@@ -1569,6 +1569,8 @@ EXPORT_SYMBOL_GPL(__lock_page_killable);
 int __sched __lock_page_or_retry(struct page *page, struct mm_struct *mm,
 			 unsigned int flags)
 {
+	if (flags & FAULT_FLAG_VMA_LOCK)
+		return 0;
 	if (fault_flag_allow_retry_first(flags)) {
 		/*
 		 * CAUTION! In this case, mmap_sem is not released

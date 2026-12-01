@@ -2908,11 +2908,13 @@ vm_fault_t do_swap_page(struct vm_fault *vmf)
 	if (!pte_unmap_same(vma->vm_mm, vmf->pmd, vmf->pte, vmf->orig_pte))
 		goto out;
 
+	if ((vmf->flags & FAULT_FLAG_VMA_LOCK) && unlikely(!vma->anon_vma))
+		return VM_FAULT_RETRY;
+
 	entry = pte_to_swp_entry(vmf->orig_pte);
 	if (unlikely(non_swap_entry(entry))) {
 		if (is_migration_entry(entry)) {
 			if (vmf->flags & FAULT_FLAG_VMA_LOCK) {
-				vma_end_read(vma);
 				return VM_FAULT_RETRY;
 			}
 			migration_entry_wait(vma->vm_mm, vmf->pmd,
@@ -2953,7 +2955,6 @@ vm_fault_t do_swap_page(struct vm_fault *vmf)
 	swapcache = page;
 
 	if (!page && (vmf->flags & FAULT_FLAG_VMA_LOCK)) {
-		vma_end_read(vma);
 		return VM_FAULT_RETRY;
 	}
 	if (!page) {
@@ -3002,7 +3003,6 @@ vm_fault_t do_swap_page(struct vm_fault *vmf)
 
 	if (vmf->flags & FAULT_FLAG_VMA_LOCK) {
 		if (!trylock_page(page)) {
-			vma_end_read(vma);
 			ret |= VM_FAULT_RETRY;
 			goto out_release;
 		}
@@ -3262,7 +3262,6 @@ oom:
 static vm_fault_t __do_fault(struct vm_fault *vmf)
 {
 	if (vmf->flags & FAULT_FLAG_VMA_LOCK) {
-		vma_end_read(vmf->vma);
 		return VM_FAULT_RETRY;
 	}
 	struct vm_area_struct *vma = vmf->vma;
@@ -4155,6 +4154,11 @@ static vm_fault_t __handle_mm_fault(struct vm_area_struct *vma,
 	if (!p4d)
 		return VM_FAULT_OOM;
 
+	if (flags & FAULT_FLAG_VMA_LOCK) {
+		if ((flags & FAULT_FLAG_WRITE) &&
+		    (unlikely(!vma->anon_vma) || (vma->vm_flags & (VM_SHARED | VM_MAYSHARE))))
+			return VM_FAULT_RETRY;
+	}
 	vmf.pud = pud_alloc(mm, p4d, address);
 	if (!vmf.pud)
 		return VM_FAULT_OOM;
@@ -4197,7 +4201,6 @@ static vm_fault_t __handle_mm_fault(struct vm_area_struct *vma,
 					  !is_pmd_migration_entry(orig_pmd));
 			if (is_pmd_migration_entry(orig_pmd)) {
 					if (flags & FAULT_FLAG_VMA_LOCK) {
-						vma_end_read(vma);
 						return VM_FAULT_RETRY;
 					}
 					pmd_migration_entry_wait(mm, vmf.pmd);
@@ -4929,7 +4932,6 @@ struct vm_area_struct *lock_vma_under_rcu(struct mm_struct *mm,
 	struct vm_area_struct *vma;
 
 	rcu_read_lock();
-retry:
 	vma = mas_walk(&mas);
 	if (!vma)
 		goto inval;
@@ -4952,8 +4954,7 @@ retry:
 	if (unlikely(vma->vm_mm != mm ||
 		     address < vma->vm_start || address >= vma->vm_end)) {
 		vma_end_read(vma);
-		mas_set(&mas, address);
-		goto retry;
+		goto inval;
 	}
 
 	rcu_read_unlock();

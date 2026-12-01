@@ -525,8 +525,8 @@ static int __kprobes do_page_fault(unsigned long addr, unsigned int esr,
 			} else {
 				fault = handle_mm_fault(vma, addr & PAGE_MASK,
 							mm_flags | FAULT_FLAG_VMA_LOCK);
-				if (!(fault & VM_FAULT_RETRY)) {
-					vma_end_read(vma);
+				vma_end_read(vma);
+				if (likely(!(fault & (VM_FAULT_RETRY | VM_FAULT_ERROR)))) {
 					major |= fault & VM_FAULT_MAJOR;
 					goto done;
 				}

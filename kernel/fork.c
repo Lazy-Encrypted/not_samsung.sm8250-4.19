@@ -614,7 +614,7 @@ static __latent_entropy int dup_mmap(struct mm_struct *mm,
 		/* mt_aca_dup_mmap: Populate shadow Maple Tree in child mm */
 		{
 			MA_STATE(mas, &mm->mm_mt, tmp->vm_start, tmp->vm_end - 1);
-			mas_store_gfp(&mas, tmp, GFP_KERNEL);
+			mas_store_gfp(&mas, tmp, GFP_NOWAIT | __GFP_NOWARN);
 		}
 
 		mm->map_count++;
@@ -2847,7 +2847,7 @@ void __init proc_caches_init(void)
 			offsetof(struct mm_struct, saved_auxv),
 			sizeof_field(struct mm_struct, saved_auxv),
 			NULL);
-	vm_area_cachep = KMEM_CACHE(vm_area_struct, SLAB_PANIC|SLAB_ACCOUNT|SLAB_TYPESAFE_BY_RCU);
+	vm_area_cachep = KMEM_CACHE(vm_area_struct, SLAB_PANIC|SLAB_ACCOUNT);
 	mmap_init();
 	nsproxy_cache_init();
 }

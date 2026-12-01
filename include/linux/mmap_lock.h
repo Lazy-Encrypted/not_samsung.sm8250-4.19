@@ -103,7 +103,7 @@ static inline void vma_end_write_all(struct mm_struct *mm)
 static inline void mmap_init_lock(struct mm_struct *mm)
 {
 	init_rwsem(&mm->mmap_lock);
-	mt_init_flags(&mm->mm_mt, MT_FLAGS_ALLOC_RANGE | MT_FLAGS_LOCK_EXTERN);
+	mt_init_flags(&mm->mm_mt, MT_FLAGS_ALLOC_RANGE | MT_FLAGS_LOCK_EXTERN | MT_FLAGS_USE_RCU);
 	mt_set_external_lock(&mm->mm_mt, &mm->mmap_lock);
 #ifdef CONFIG_PER_VMA_LOCK
 	mm->mm_lock_seq = 0;

@@ -453,9 +453,11 @@ static __always_inline void vma_rb_erase_ignore(struct vm_area_struct *vma,
 
 	{
 		struct mm_struct *mm = container_of(root, struct mm_struct, mm_rb);
-		MA_STATE(mas, &mm->mm_mt, vma->vm_start, vma->vm_end - 1);
-		vma_mark_detached(vma, true);
-		mas_store_gfp(&mas, NULL, GFP_ATOMIC);
+		if (!vma->detached) {
+			MA_STATE(mas, &mm->mm_mt, vma->vm_start, vma->vm_end - 1);
+			vma_mark_detached(vma, true);
+			mas_store_gfp(&mas, NULL, GFP_NOWAIT | __GFP_NOWARN);
+		}
 		__vma_rb_erase(vma, root);
 	}
 }
@@ -471,9 +473,11 @@ static __always_inline void vma_rb_erase(struct vm_area_struct *vma,
 
 	{
 		struct mm_struct *mm = container_of(root, struct mm_struct, mm_rb);
-		MA_STATE(mas, &mm->mm_mt, vma->vm_start, vma->vm_end - 1);
-		vma_mark_detached(vma, true);
-		mas_store_gfp(&mas, NULL, GFP_ATOMIC);
+		if (!vma->detached) {
+			MA_STATE(mas, &mm->mm_mt, vma->vm_start, vma->vm_end - 1);
+			vma_mark_detached(vma, true);
+			mas_store_gfp(&mas, NULL, GFP_NOWAIT | __GFP_NOWARN);
+		}
 		__vma_rb_erase(vma, root);
 	}
 }
@@ -598,7 +602,7 @@ void __vma_link_rb(struct mm_struct *mm, struct vm_area_struct *vma,
 	{
 		MA_STATE(mas, &mm->mm_mt, vma->vm_start, vma->vm_end - 1);
 		vma->detached = false;
-		mas_store_gfp(&mas, vma, GFP_ATOMIC);
+		mas_store_gfp(&mas, vma, GFP_NOWAIT | __GFP_NOWARN);
 	}
 }
 
@@ -854,9 +858,14 @@ again:
 		vma_start_write(insert);
 	{
 		unsigned long old_v_start = vma->vm_start, old_v_end = vma->vm_end;
-		unsigned long old_n_start = adjust_next ? next->vm_start : 0;
-		unsigned long old_n_end = adjust_next ? next->vm_end : 0;
+		unsigned long old_n_start = (adjust_next || remove_next) ? next->vm_start : 0;
+		unsigned long old_n_end = (adjust_next || remove_next) ? next->vm_end : 0;
 
+		if (remove_next && !next->detached) {
+			MA_STATE(mas_rm, &mm->mm_mt, old_n_start, old_n_end - 1);
+			vma_mark_detached(next, true);
+			mas_store_gfp(&mas_rm, NULL, GFP_NOWAIT | __GFP_NOWARN);
+		}
 		if (start != vma->vm_start) {
 			vma->vm_start = start;
 			start_changed = true;
@@ -872,17 +881,17 @@ again:
 		}
 		if (start_changed || end_changed) {
 			MA_STATE(mas, &mm->mm_mt, old_v_start, old_v_end - 1);
-			mas_store_gfp(&mas, NULL, GFP_ATOMIC);
+			mas_store_gfp(&mas, NULL, GFP_NOWAIT | __GFP_NOWARN);
 		}
 		if (adjust_next) {
 			MA_STATE(mas_n, &mm->mm_mt, old_n_start, old_n_end - 1);
-			mas_store_gfp(&mas_n, NULL, GFP_ATOMIC);
+			mas_store_gfp(&mas_n, NULL, GFP_NOWAIT | __GFP_NOWARN);
 			mas_set_range(&mas_n, next->vm_start, next->vm_end - 1);
-			mas_store_gfp(&mas_n, next, GFP_ATOMIC);
+			mas_store_gfp(&mas_n, next, GFP_NOWAIT | __GFP_NOWARN);
 		}
 		if (start_changed || end_changed) {
 			MA_STATE(mas_v, &mm->mm_mt, vma->vm_start, vma->vm_end - 1);
-			mas_store_gfp(&mas_v, vma, GFP_ATOMIC);
+			mas_store_gfp(&mas_v, vma, GFP_NOWAIT | __GFP_NOWARN);
 		}
 	}
 
