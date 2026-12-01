@@ -38,6 +38,9 @@ static u64 decay_load(u64 val, u64 n)
 {
 	unsigned int local_n;
 
+	if (unlikely(!val))
+		return 0;
+
 	if (unlikely(n > LOAD_AVG_PERIOD * 63))
 		return 0;
 

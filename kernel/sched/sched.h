@@ -2754,6 +2754,14 @@ unsigned long uclamp_rq_util_with(struct rq *rq, unsigned long util,
 		 */
 		if (uclamp_rq_is_idle(rq))
 			goto out;
+
+		if (!min_util && max_util == SCHED_CAPACITY_SCALE &&
+		    READ_ONCE(p->se.avg.util_avg) < (SCHED_CAPACITY_SCALE >> 4)) {
+			unsigned long rq_max = uclamp_rq_get(rq, UCLAMP_MAX);
+
+			if (rq_max < SCHED_CAPACITY_SCALE)
+				max_util = rq_max;
+		}
 	}
 
 	min_util = max_t(unsigned long, min_util, uclamp_rq_get(rq, UCLAMP_MIN));

@@ -61,8 +61,8 @@ enum sched_tunable_scaling sysctl_sched_tunable_scaling = SCHED_TUNABLESCALING_L
  *
  * (default: 0.70 msec * (1 + ilog(ncpus)), units: nanoseconds)
  */
-unsigned int sysctl_sched_base_slice			= 700000ULL;
-static unsigned int normalized_sysctl_sched_base_slice	= 700000ULL;
+unsigned int sysctl_sched_base_slice                 = 1200000ULL;
+static unsigned int normalized_sysctl_sched_base_slice       = 1200000ULL;
 
 const_debug unsigned int sysctl_sched_migration_cost	= 0UL;
 DEFINE_PER_CPU_READ_MOSTLY(int, sched_load_boost);
@@ -5431,22 +5431,16 @@ static void put_prev_entity(struct cfs_rq *cfs_rq, struct sched_entity *prev)
 static void
 entity_tick(struct cfs_rq *cfs_rq, struct sched_entity *curr, int queued)
 {
-	/*
-	 * Update run-time statistics of the 'current'.
-	 */
 	update_curr(cfs_rq);
-
-	/*
-	 * Ensure that runnable average is periodically updated.
-	 */
 	update_load_avg(cfs_rq, curr, UPDATE_TG);
 	update_cfs_group(curr);
 
+	if (vruntime_cmp(curr->vruntime, ">=", curr->deadline) ||
+	    update_deadline(cfs_rq, curr)) {
+		resched_curr(rq_of(cfs_rq));
+	}
+
 #ifdef CONFIG_SCHED_HRTICK
-	/*
-	 * queued ticks are scheduled to match the slice, so don't bother
-	 * validating it and just reschedule.
-	 */
 	if (queued) {
 		resched_curr(rq_of(cfs_rq));
 		return;
@@ -6421,12 +6415,16 @@ static inline void hrtick_update(struct rq *rq)
 #ifdef CONFIG_SMP
 bool __cpu_overutilized(int cpu, int delta)
 {
-	unsigned long rq_util_max;
+	struct rq *rq = cpu_rq(cpu);
+	unsigned long rq_util_max = uclamp_rq_get(rq, UCLAMP_MAX);
+	unsigned long rq_util_min = uclamp_rq_get(rq, UCLAMP_MIN);
 	unsigned long util = max_t(long, 0, (long)cpu_util(cpu) + delta);
 
-	rq_util_max = uclamp_rq_get(cpu_rq(cpu), UCLAMP_MAX);
+	if (rq_util_max < SCHED_CAPACITY_SCALE && !rq_util_min &&
+	    rq_util_max <= arch_scale_cpu_capacity(cpu))
+		return false;
 
-	return !util_fits_cpu(util, 0, rq_util_max, cpu);
+	return !util_fits_cpu(util, rq_util_min, rq_util_max, cpu);
 }
 
 bool cpu_overutilized(int cpu)
