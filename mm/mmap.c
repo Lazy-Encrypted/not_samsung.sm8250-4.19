@@ -2297,21 +2297,24 @@ EXPORT_SYMBOL(get_unmapped_area);
 /* Look up the first VMA which satisfies  addr < vm_end,  NULL if none. */
 struct vm_area_struct *find_vma(struct mm_struct *mm, unsigned long addr)
 {
-	struct rb_node *rb_node;
+	unsigned long index = addr;
 	struct vm_area_struct *vma;
+	struct rb_node *rb_node;
 
-	/* Check the cache first. */
-	vma = vmacache_find(mm, addr);
-	if (likely(vma))
+	if (unlikely(!mm))
+		return NULL;
+
+	vma = mt_find(&mm->mm_mt, &index, ULONG_MAX);
+	if (likely(vma && vma->vm_start <= addr && vma->vm_end > addr))
 		return vma;
 
+	/* Fallback check on mm_rb for gap lookups or GFP_NOWAIT shadow miss */
+	vma = NULL;
 	rb_node = mm->mm_rb.rb_node;
-
 	while (rb_node) {
 		struct vm_area_struct *tmp;
 
 		tmp = rb_entry(rb_node, struct vm_area_struct, vm_rb);
-
 		if (tmp->vm_end > addr) {
 			vma = tmp;
 			if (tmp->vm_start <= addr)
@@ -2321,8 +2324,6 @@ struct vm_area_struct *find_vma(struct mm_struct *mm, unsigned long addr)
 			rb_node = rb_node->rb_right;
 	}
 
-	if (vma)
-		vmacache_update(addr, vma);
 	return vma;
 }
 
@@ -2341,12 +2342,9 @@ find_vma_prev(struct mm_struct *mm, unsigned long addr,
 	if (vma) {
 		*pprev = vma->vm_prev;
 	} else {
-		struct rb_node *rb_node = mm->mm_rb.rb_node;
-		*pprev = NULL;
-		while (rb_node) {
-			*pprev = rb_entry(rb_node, struct vm_area_struct, vm_rb);
-			rb_node = rb_node->rb_right;
-		}
+		struct rb_node *rb_node = rb_last(&mm->mm_rb);
+
+		*pprev = rb_node ? rb_entry(rb_node, struct vm_area_struct, vm_rb) : NULL;
 	}
 	return vma;
 }
