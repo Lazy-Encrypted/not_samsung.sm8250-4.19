@@ -383,7 +383,8 @@ static void ep_nested_calls_init(struct nested_calls *ncalls)
  */
 static inline int ep_events_available(struct eventpoll *ep)
 {
-	return !list_empty(&ep->rdllist) || ep->ovflist != EP_UNACTIVE_PTR;
+	return !list_empty_careful(&ep->rdllist) ||
+		READ_ONCE(ep->ovflist) != EP_UNACTIVE_PTR;
 }
 
 #ifdef CONFIG_NET_RX_BUSY_POLL
@@ -410,8 +411,8 @@ static void ep_busy_loop(struct eventpoll *ep, int nonblock)
 
 static inline void ep_reset_busy_poll_napi_id(struct eventpoll *ep)
 {
-	if (ep->napi_id)
-		ep->napi_id = 0;
+	if (READ_ONCE(ep->napi_id))
+		WRITE_ONCE(ep->napi_id, 0);
 }
 
 /*
@@ -1782,14 +1783,18 @@ static int ep_poll(struct eventpoll *ep, struct epoll_event __user *events,
 		 * caller specified a non blocking operation.
 		 */
 		timed_out = 1;
-		read_lock_irq(&ep->lock);
-		goto check_events;
+		eavail = ep_events_available(ep);
+		goto send_events;
 	}
 
 fetch_events:
 
 	if (!ep_events_available(ep))
 		ep_busy_loop(ep, timed_out);
+
+	eavail = ep_events_available(ep);
+	if (eavail)
+		goto send_events;
 
 	read_lock_irq(&ep->lock);
 
@@ -1844,12 +1849,12 @@ fetch_events:
 		remove_wait_queue(&ep->wq, &wait);
 		__set_current_state(TASK_RUNNING);
 	}
-check_events:
 	/* Is it worth to try to dig for events ? */
 	eavail = ep_events_available(ep);
 
 	read_unlock_irq(&ep->lock);
 
+send_events:
 	/*
 	 * Try to transfer events to user space. In case we get 0 events and
 	 * there's still timeout left over, we go trying again in search of
