@@ -3298,6 +3298,8 @@ void free_unref_page_list(struct list_head *list)
 
 	/* Prepare pages for freeing */
 	list_for_each_entry_safe(page, next, list, lru) {
+		if (&next->lru != list)
+			prefetchw(next);
 		pfn = page_to_pfn(page);
 		if (!free_unref_page_prepare(page, pfn, 0))
 			list_del(&page->lru);
@@ -3308,6 +3310,9 @@ void free_unref_page_list(struct list_head *list)
 	list_for_each_entry_safe(page, next, list, lru) {
 		unsigned long pfn = page_private(page);
 		enum zone_type type;
+
+		if (&next->lru != list)
+			prefetchw(next);
 
 		set_page_private(page, 0);
 		trace_mm_page_free_batched(page);
@@ -6609,7 +6614,7 @@ static void pageset_set_high_and_batch(struct zone *zone,
 			(zone->managed_pages /
 				percpu_pagelist_fraction));
 	else
-		pageset_set_batch(pcp, zone_batchsize(zone));
+		pageset_set_batch(pcp, zone_batchsize(zone) << 1);
 }
 
 static void __meminit zone_pageset_init(struct zone *zone, int cpu)

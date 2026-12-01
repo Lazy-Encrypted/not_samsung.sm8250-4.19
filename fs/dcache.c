@@ -695,10 +695,10 @@ static inline bool fast_dput(struct dentry *dentry)
 	unsigned int d_flags;
 
 	/*
-	 * If we have a d_op->d_delete() operation, we sould not
+	 * If we have a d_op->d_delete() operation, we should not
 	 * let the dentry count go to zero, so use "put_or_lock".
 	 */
-	if (unlikely(dentry->d_flags & DCACHE_OP_DELETE))
+	if (unlikely(READ_ONCE(dentry->d_flags) & DCACHE_OP_DELETE))
 		return lockref_put_or_lock(&dentry->d_lockref);
 
 	/*

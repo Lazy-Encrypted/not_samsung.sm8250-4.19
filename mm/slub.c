@@ -173,7 +173,7 @@ static inline bool kmem_cache_has_cpu_partial(struct kmem_cache *s)
  * The existence of more partial slabs makes kmem_cache_shrink
  * sort the partial list by the number of objects in use.
  */
-#define MAX_PARTIAL 10
+#define MAX_PARTIAL 16
 
 #define DEBUG_DEFAULT_FLAGS (SLAB_CONSISTENCY_CHECKS | SLAB_RED_ZONE | \
 				SLAB_POISON | SLAB_STORE_USER)
@@ -3642,13 +3642,13 @@ static void set_cpu_partial(struct kmem_cache *s)
 	if (!kmem_cache_has_cpu_partial(s))
 		s->cpu_partial = 0;
 	else if (s->size >= PAGE_SIZE)
-		s->cpu_partial = 2;
+		s->cpu_partial = 4;
 	else if (s->size >= 1024)
-		s->cpu_partial = 6;
+		s->cpu_partial = 12;
 	else if (s->size >= 256)
-		s->cpu_partial = 13;
+		s->cpu_partial = 32;
 	else
-		s->cpu_partial = 30;
+		s->cpu_partial = 64;
 #endif
 }
 
