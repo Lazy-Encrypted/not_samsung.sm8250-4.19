@@ -2552,6 +2552,56 @@ extern int expand_upwards(struct vm_area_struct *vma, unsigned long address);
 
 /* Look up the first VMA which satisfies  addr < vm_end,  NULL if none. */
 extern struct vm_area_struct * find_vma(struct mm_struct * mm, unsigned long addr);
+
+static inline struct vm_area_struct *vma_lookup(struct mm_struct *mm,
+						unsigned long addr)
+{
+	unsigned long index = addr;
+	struct vm_area_struct *vma;
+
+	if (unlikely(!mm))
+		return NULL;
+
+	vma = mt_find(&mm->mm_mt, &index, addr);
+	if (likely(vma && vma->vm_start <= addr && vma->vm_end > addr))
+		return vma;
+
+	vma = find_vma(mm, addr);
+	if (vma && addr < vma->vm_start)
+		vma = NULL;
+	return vma;
+}
+
+static inline void vm_flags_init(struct vm_area_struct *vma, vm_flags_t flags)
+{
+	vma_start_write(vma);
+	vma->vm_flags = flags;
+}
+
+static inline void vm_flags_reset(struct vm_area_struct *vma, vm_flags_t flags)
+{
+	vma_assert_write_locked(vma);
+	vm_flags_init(vma, flags);
+}
+
+static inline void vm_flags_set(struct vm_area_struct *vma, vm_flags_t flags)
+{
+	vma_start_write(vma);
+	vma->vm_flags |= flags;
+}
+
+static inline void vm_flags_clear(struct vm_area_struct *vma, vm_flags_t flags)
+{
+	vma_start_write(vma);
+	vma->vm_flags &= ~flags;
+}
+
+static inline void vm_flags_mod(struct vm_area_struct *vma,
+				vm_flags_t set, vm_flags_t clear)
+{
+	vma_start_write(vma);
+	vma->vm_flags = (vma->vm_flags | set) & ~clear;
+}
 extern struct vm_area_struct * find_vma_prev(struct mm_struct * mm, unsigned long addr,
 					     struct vm_area_struct **pprev);
 

@@ -181,4 +181,26 @@ static inline int mmap_lock_is_contended(struct mm_struct *mm)
 	return rwsem_is_contended(&mm->mmap_lock);
 }
 
+static inline void mmap_assert_locked(struct mm_struct *mm)
+{
+	lockdep_assert_held(&mm->mmap_lock);
+}
+
+static inline void mmap_assert_write_locked(struct mm_struct *mm)
+{
+	lockdep_assert_held_write(&mm->mmap_lock);
+}
+
+#ifdef CONFIG_PER_VMA_LOCK
+static inline bool vma_is_attached(struct vm_area_struct *vma)
+{
+	return !READ_ONCE(vma->detached);
+}
+#else
+static inline bool vma_is_attached(struct vm_area_struct *vma)
+{
+	return true;
+}
+#endif
+
 #endif /* _LINUX_MMAP_LOCK_H */

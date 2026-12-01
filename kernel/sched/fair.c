@@ -5431,12 +5431,15 @@ static void put_prev_entity(struct cfs_rq *cfs_rq, struct sched_entity *prev)
 static void
 entity_tick(struct cfs_rq *cfs_rq, struct sched_entity *curr, int queued)
 {
+	bool resched;
+
 	update_curr(cfs_rq);
 	update_load_avg(cfs_rq, curr, UPDATE_TG);
 	update_cfs_group(curr);
 
-	if (vruntime_cmp(curr->vruntime, ">=", curr->deadline) ||
-	    update_deadline(cfs_rq, curr)) {
+	resched = update_deadline(cfs_rq, curr);
+	if (cfs_rq->nr_queued > 1 &&
+	    (resched || vruntime_cmp(curr->vruntime, ">=", curr->vprot))) {
 		resched_curr(rq_of(cfs_rq));
 	}
 
@@ -8904,6 +8907,10 @@ static void check_preempt_wakeup(struct rq *rq, struct task_struct *p, int wake_
 	 * prevents us from potentially nominating it as a false LAST_BUDDY
 	 * below.
 	 */
+#ifdef CONFIG_OPLUS_FEATURE_SCHED_ASSIST
+	if (unlikely(test_task_ux(p) && !test_task_ux(curr)))
+		goto preempt;
+#endif
 	if (!sched_feat(PREEMPT_SHORT) && test_tsk_need_resched(curr))
 		return;
 
