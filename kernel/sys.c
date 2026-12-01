@@ -1240,7 +1240,7 @@ static int override_release(char __user *release, size_t len)
 	return ret;
 }
 
-#define FAKE_UNAME "6.6.103"
+#define FAKE_UNAME "6.12.44"
 
 #if 0
 // target fake uname's we'll hopefully use in the future.
