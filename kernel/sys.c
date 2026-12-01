@@ -1240,7 +1240,7 @@ static int override_release(char __user *release, size_t len)
 	return ret;
 }
 
-#define FAKE_UNAME "6.12.44"
+#define FAKE_UNAME "6.18.0"
 
 #if 0
 // target fake uname's we'll hopefully use in the future.
@@ -1248,6 +1248,7 @@ static int override_release(char __user *release, size_t len)
 #define FAKE_UNAME "6.1.149"
 #define FAKE_UNAME "6.6.103"
 #define FAKE_UNAME "6.12.44"
+#define FAKE_UNAME "6.18.0"
 #endif
 
 static __always_inline bool should_spoof_uname(const char *comm)
@@ -1271,7 +1272,7 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 
 	if (unlikely(should_spoof_uname(current->comm))) {
 		strscpy(tmp.release, FAKE_UNAME, sizeof(tmp.release));
-		pr_info("fake uname: %s (pid=%d) release=%s\n", current->comm, current->pid, tmp.release);
+		pr_debug_ratelimited("fake uname: %s (pid=%d) release=%s\n", current->comm, current->pid, tmp.release);
 	}
 	up_read(&uts_sem);
 	if (copy_to_user(name, &tmp, sizeof(tmp)))

@@ -134,6 +134,7 @@ enum bpf_cmd {
 	BPF_ITER_CREATE,
 	BPF_LINK_DETACH,
 	BPF_PROG_BIND_MAP,
+	BPF_TOKEN_CREATE,
 };
 
 enum bpf_map_type {
@@ -457,6 +458,11 @@ enum {
 
 /* Create a map that is suitable to be an inner map with dynamic max entries */
 	BPF_F_INNER_MAP		= (1U << 12),
+	BPF_F_LINK		= (1U << 13),
+	BPF_F_PATH_FD		= (1U << 14),
+	BPF_F_VTYPE_BTF_OBJ_FD	= (1U << 15),
+	BPF_F_TOKEN_FD		= (1U << 16),
+	BPF_F_SEGV_ON_FAULT	= (1U << 17),
 };
 
 /* Flags for BPF_PROG_QUERY. */
