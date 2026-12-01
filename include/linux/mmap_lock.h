@@ -181,6 +181,14 @@ static inline int mmap_lock_is_contended(struct mm_struct *mm)
 	return rwsem_is_contended(&mm->mmap_lock);
 }
 
+#ifndef lockdep_assert_held_write
+#ifdef lockdep_assert_held_exclusive
+#define lockdep_assert_held_write(l)	lockdep_assert_held_exclusive(l)
+#else
+#define lockdep_assert_held_write(l)	lockdep_assert_held(l)
+#endif
+#endif
+
 static inline void mmap_assert_locked(struct mm_struct *mm)
 {
 	lockdep_assert_held(&mm->mmap_lock);
