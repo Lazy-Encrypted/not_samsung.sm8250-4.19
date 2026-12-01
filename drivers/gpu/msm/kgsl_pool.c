@@ -297,7 +297,7 @@ int kgsl_pool_alloc_page(int *page_size, struct page **pages,
 	int pool_idx;
 	size_t size = 0;
 
-	if ((pages == NULL) || pages_len < (*page_size >> PAGE_SHIFT))
+	if (unlikely((pages == NULL) || pages_len < (*page_size >> PAGE_SHIFT)))
 		return -EINVAL;
 
 	/* If the pool is not configured get pages from the system */

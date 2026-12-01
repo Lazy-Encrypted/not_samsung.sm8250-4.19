@@ -4899,11 +4899,11 @@ static void kgsl_gpumem_vm_open(struct vm_area_struct *vma)
 static vm_fault_t
 kgsl_gpumem_vm_fault(struct vm_fault *vmf)
 {
-	struct kgsl_mem_entry *entry = vmf->vma->vm_private_data;
+	struct kgsl_mem_entry *entry = READ_ONCE(vmf->vma->vm_private_data);
 
-	if (!entry)
+	if (unlikely(!entry))
 		return VM_FAULT_SIGBUS;
-	if (!entry->memdesc.ops || !entry->memdesc.ops->vmfault)
+	if (unlikely(!entry->memdesc.ops || !entry->memdesc.ops->vmfault))
 		return VM_FAULT_SIGBUS;
 
 	return entry->memdesc.ops->vmfault(&entry->memdesc, vmf->vma, vmf);
@@ -5290,9 +5290,9 @@ static int kgsl_mmap(struct file *file, struct vm_area_struct *vma)
 	if (ret)
 		return ret;
 
-	vma->vm_flags |= entry->memdesc.ops->vmflags;
+	vm_flags_set(vma, entry->memdesc.ops->vmflags);
 
-	vma->vm_private_data = entry;
+	WRITE_ONCE(vma->vm_private_data, entry);
 
 	/* Determine user-side caching policy */
 
