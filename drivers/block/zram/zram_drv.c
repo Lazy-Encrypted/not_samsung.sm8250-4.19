@@ -1819,6 +1819,7 @@ static int write_same_filled_page(struct zram *zram, unsigned long fill,
 	zram_slot_lock(zram, index);
 	zram_set_flag(zram, index, ZRAM_SAME);
 	zram_set_handle(zram, index, fill);
+	zram_accessed(zram, index);
 	zram_slot_unlock(zram, index);
 
 	atomic64_inc(&zram->stats.same_pages);
@@ -2379,8 +2380,9 @@ static int zram_bvec_rw(struct zram *zram, struct bio_vec *bvec, u32 index,
 	struct request_queue *q = zram->disk->queue;
 	int ret;
 
-	generic_start_io_acct(q, op, bvec->bv_len >> SECTOR_SHIFT,
-			&zram->disk->part0);
+	if (unlikely(blk_queue_io_stat(q)))
+		generic_start_io_acct(q, op, bvec->bv_len >> SECTOR_SHIFT,
+				&zram->disk->part0);
 
 	if (!op_is_write(op)) {
 		ret = zram_bvec_read(zram, bvec, index, offset, bio);
@@ -2398,11 +2400,9 @@ static int zram_bvec_rw(struct zram *zram, struct bio_vec *bvec, u32 index,
 		}
 	}
 
-	generic_end_io_acct(q, op, &zram->disk->part0, start_time);
+	if (unlikely(blk_queue_io_stat(q)))
+		generic_end_io_acct(q, op, &zram->disk->part0, start_time);
 
-	zram_slot_lock(zram, index);
-	zram_accessed(zram, index);
-	zram_slot_unlock(zram, index);
 	return 0;
 }
 
@@ -2850,6 +2850,7 @@ static int zram_add(void)
 	set_capacity(zram->disk, 0);
 	/* zram devices sort of resembles non-rotational disks */
 	blk_queue_flag_set(QUEUE_FLAG_NONROT, zram->disk->queue);
+	blk_queue_flag_clear(QUEUE_FLAG_IO_STAT, zram->disk->queue);
 	blk_queue_flag_clear(QUEUE_FLAG_ADD_RANDOM, zram->disk->queue);
 
 	/*

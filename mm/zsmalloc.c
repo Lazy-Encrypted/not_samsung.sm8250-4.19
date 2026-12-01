@@ -330,7 +330,7 @@ struct zs_pool {
 
 struct zspage_lock {
 	spinlock_t lock;
-	int cnt;
+	atomic_t cnt;
 	struct lockdep_map dep_map;
 };
 
@@ -355,7 +355,7 @@ static void zspage_lock_init(struct zspage *zspage)
 
 	lockdep_init_map(&zsl->dep_map, "zspage->lock", &__key, 0);
 	spin_lock_init(&zsl->lock);
-	zsl->cnt = ZS_PAGE_UNLOCKED;
+	atomic_set(&zsl->cnt, ZS_PAGE_UNLOCKED);
 }
 
 /*
@@ -422,7 +422,7 @@ static void zspage_write_unlock(struct zspage *zspage)
 
 		rwsem_release(&zsl->dep_map, 1);
 
-	zsl->cnt = ZS_PAGE_UNLOCKED;
+	atomic_set(&zsl->cnt, ZS_PAGE_UNLOCKED);
 	spin_unlock(&zsl->lock);
 }
 
