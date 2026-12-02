@@ -2623,6 +2623,86 @@ static inline struct vm_area_struct * find_vma_intersection(struct mm_struct * m
 	return vma;
 }
 
+#ifndef VMA_ITERATOR
+/* Linux 6.1-6.18 VMA iterator compatibility layer */
+struct vma_iterator {
+	struct mm_struct *mm;
+	struct vm_area_struct *vma;
+	unsigned long index;
+	bool started;
+};
+
+#define VMA_ITERATOR(name, __mm, __addr)				\
+	struct vma_iterator name = {					\
+		.mm = (__mm),						\
+		.vma = NULL,						\
+		.index = (__addr),					\
+		.started = false,					\
+	}
+
+static inline void vma_iter_init(struct vma_iterator *vmi,
+				 struct mm_struct *mm, unsigned long addr)
+{
+	vmi->mm = mm;
+	vmi->vma = NULL;
+	vmi->index = addr;
+	vmi->started = false;
+}
+
+static inline void vma_iter_set(struct vma_iterator *vmi, unsigned long addr)
+{
+	vmi->vma = NULL;
+	vmi->index = addr;
+	vmi->started = false;
+}
+
+static inline struct vm_area_struct *vma_next(struct vma_iterator *vmi)
+{
+	if (!vmi->started) {
+		vmi->started = true;
+		vmi->vma = find_vma(vmi->mm, vmi->index);
+	} else if (vmi->vma) {
+		vmi->vma = vmi->vma->vm_next;
+	}
+	if (vmi->vma)
+		vmi->index = vmi->vma->vm_end;
+	return vmi->vma;
+}
+
+static inline struct vm_area_struct *vma_prev(struct vma_iterator *vmi)
+{
+	if (!vmi->started) {
+		vmi->started = true;
+		vmi->vma = find_vma(vmi->mm, vmi->index);
+		if (vmi->vma)
+			vmi->vma = vmi->vma->vm_prev;
+	} else if (vmi->vma) {
+		vmi->vma = vmi->vma->vm_prev;
+	}
+	if (vmi->vma)
+		vmi->index = vmi->vma->vm_start;
+	return vmi->vma;
+}
+
+static inline struct vm_area_struct *vma_find(struct vma_iterator *vmi,
+					      unsigned long max)
+{
+	struct vm_area_struct *vma = vma_next(vmi);
+
+	if (vma && vma->vm_start >= max) {
+		vmi->vma = NULL;
+		return NULL;
+	}
+	return vma;
+}
+
+#define for_each_vma(vmi, vma)						\
+	while (((vma) = vma_next(&(vmi))) != NULL)
+
+#define for_each_vma_range(vmi, vma, end)				\
+	while (((vma) = vma_find(&(vmi), (end))) != NULL)
+#endif /* VMA_ITERATOR */
+
 static inline unsigned long vm_start_gap(struct vm_area_struct *vma)
 {
 	unsigned long vm_start = vma->vm_start;

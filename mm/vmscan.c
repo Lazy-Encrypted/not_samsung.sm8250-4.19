@@ -3621,6 +3621,12 @@ restart:
 		total++;
 		walk->mm_stats[MM_LEAF_TOTAL]++;
 
+		if (pte_none(ptent))
+			continue;
+
+		if (unlikely((i & 63) == 63 && spin_is_contended(ptl)))
+			break;
+
 		pfn = get_pte_pfn(ptent, args->vma, addr);
 		if (pfn == -1)
 			continue;
@@ -4338,6 +4344,12 @@ void lru_gen_look_around(struct page_vma_mapped_walk *pvmw)
 	for (i = 0, addr = start; addr != end; i++, addr += PAGE_SIZE) {
 		unsigned long pfn;
 		pte_t ptent = READ_ONCE(pte[i]);
+
+		if (pte_none(ptent))
+			continue;
+
+		if (unlikely((i & 15) == 15 && spin_is_contended(pvmw->ptl)))
+			break;
 
 		pfn = get_pte_pfn(ptent, pvmw->vma, addr);
 		if (pfn == -1)
