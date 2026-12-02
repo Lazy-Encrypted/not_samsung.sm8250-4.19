@@ -1668,12 +1668,12 @@ blk_qc_t submit_bio(struct bio *bio)
 	 * device is congested, or the submitting cgroup IO-throttled,
 	 * submission can be a significant part of overall IO time.
 	 */
-	if (workingset_read)
+	if (unlikely(workingset_read))
 		psi_memstall_enter(&pflags);
 
 	ret = generic_make_request(bio);
 
-	if (workingset_read)
+	if (unlikely(workingset_read))
 		psi_memstall_leave(&pflags);
 
 	return ret;

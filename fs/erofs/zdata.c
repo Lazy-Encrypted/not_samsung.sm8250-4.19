@@ -818,11 +818,9 @@ static int z_erofs_read_fragment(struct super_block *sb, struct page *page,
 		if (IS_ERR(fpage))
 			return PTR_ERR(fpage);
 
-		kfrom = kmap_atomic(fpage);
-		kto = kmap_atomic(page);
+		kfrom = page_address(fpage);
+		kto = page_address(page);
 		memcpy(kto + cur, kfrom + page_ofs, cnt);
-		kunmap_atomic(kto);
-		kunmap_atomic(kfrom);
 		put_page(fpage);
 
 		cur += cnt;

@@ -1926,8 +1926,8 @@ static inline int step_into(struct nameidata *nd, struct path *path,
 		return 0;
 	}
 	/* make sure that d_is_symlink above matches inode */
-	if (nd->flags & LOOKUP_RCU) {
-		if (read_seqcount_retry(&path->dentry->d_seq, seq))
+	if (likely(nd->flags & LOOKUP_RCU)) {
+		if (unlikely(read_seqcount_retry(&path->dentry->d_seq, seq)))
 			return -ECHILD;
 	}
 	return pick_link(nd, path, inode, seq);

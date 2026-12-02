@@ -2662,7 +2662,7 @@ next_page:
 		f2fs_destroy_compress_ctx(&cc, false);
 	}
 #endif
-	if (bio)
+	if (likely(bio))
 		__submit_bio(F2FS_I_SB(inode), bio, DATA);
 
 	if (rac && is_readahead && !drop_ra)

@@ -2021,11 +2021,13 @@ static blk_qc_t blk_mq_make_request(struct request_queue *q, struct bio *bio)
 	struct request *same_queue_rq = NULL;
 	blk_qc_t cookie;
 
-	blk_queue_bounce(q, &bio);
+	/* Linux 6.18: ARM64 64-bit DMA queues do not require highmem bounce buffers */
+	if (!IS_ENABLED(CONFIG_ARM64))
+		blk_queue_bounce(q, &bio);
 
 	blk_queue_split(q, &bio);
 
-	if (!bio_integrity_prep(bio))
+	if (unlikely(!bio_integrity_prep(bio)))
 		return BLK_QC_T_NONE;
 
 	if (!is_flush_fua && !blk_queue_nomerges(q) &&
