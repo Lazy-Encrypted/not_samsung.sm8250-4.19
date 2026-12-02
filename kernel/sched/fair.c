@@ -1306,10 +1306,12 @@ static bool update_deadline(struct cfs_rq *cfs_rq, struct sched_entity *se)
 		se->slice = sysctl_sched_base_slice;
 
 	/*
-	 * EEVDF: vd_i = ve_i + r_i / w_i
+	 * EEVDF 6.18: vd_i = ve_i + r_i / w_i and sync vprot with new deadline
 	 */
 	se->deadline = se->vruntime + calc_delta_fair(se->slice, se);
-	avg_vruntime(cfs_rq);
+	se->vprot = se->deadline;
+	if (cfs_rq->nr_queued > 1)
+		avg_vruntime(cfs_rq);
 
 	/*
 	 * The task has consumed its request, reschedule.
@@ -5358,6 +5360,8 @@ set_next_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, bool first)
 
 		if (first)
 			set_protect_slice(cfs_rq, se);
+		else
+			se->vprot = se->deadline;
 	}
 
 	update_stats_curr_start(cfs_rq, se);
