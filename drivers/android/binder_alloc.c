@@ -814,9 +814,11 @@ static void binder_alloc_clear_buf(struct binder_alloc *alloc,
 		page = binder_alloc_get_page(alloc, buffer,
 					     buffer_offset, &pgoff);
 		size = min_t(size_t, bytes, PAGE_SIZE - pgoff);
-		kptr = kmap(page) + pgoff;
-		memset(kptr, 0, size);
-		kunmap(page);
+		kptr = page_address(page) + pgoff;
+		if (likely(pgoff == 0 && size == PAGE_SIZE))
+			clear_page(kptr);
+		else
+			memset(kptr, 0, size);
 		bytes -= size;
 		buffer_offset += size;
 	}

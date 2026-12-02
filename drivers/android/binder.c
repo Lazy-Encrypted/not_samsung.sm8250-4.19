@@ -2860,7 +2860,7 @@ static int binder_proc_transaction(struct binder_transaction *t,
 			node->has_async_transaction = true;
 	}
 	binder_inner_proc_lock(proc);
-	if (proc->is_frozen) {
+	if (unlikely(proc->is_frozen)) {
 		frozen = true;
 		proc->sync_recv |= !oneway;
 		proc->async_recv |= oneway;
