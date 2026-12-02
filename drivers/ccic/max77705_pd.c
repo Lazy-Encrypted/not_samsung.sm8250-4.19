@@ -145,16 +145,23 @@ void max77705_response_pdo_request(struct max77705_usbc_platform_data *usbc_data
 		pr_info("%s: Error, SinkTxNg(0x%02X)\n", __func__, result);
 		break;
 	case 0xFF:
-		pr_info("%s: Error, Not in SNK Ready State(0x%02X)\n", __func__, result);
+		pr_debug_ratelimited("%s: Error, Not in SNK Ready State(0x%02X)\n", __func__, result);
 		break;
 	default:
 		break;
 	}
 
-	/* retry if the state of sink is not stable yet */
-	if (result == 0xFE || result == 0xFF) {
-		cancel_delayed_work(&usbc_data->pd_data->retry_work);
-		queue_delayed_work(usbc_data->pd_data->wqueue, &usbc_data->pd_data->retry_work, 0);
+	/* retry with 50ms backoff (max 10 attempts) if sink is not ready */
+	{
+		static unsigned int pdo_retry_cnt;
+		if (result == 0x00) {
+			pdo_retry_cnt = 0;
+		} else if ((result == 0xFE || result == 0xFF) && ++pdo_retry_cnt <= 10) {
+			cancel_delayed_work(&usbc_data->pd_data->retry_work);
+			queue_delayed_work(usbc_data->pd_data->wqueue,
+					   &usbc_data->pd_data->retry_work,
+					   msecs_to_jiffies(50));
+		}
 	}
 }
 
@@ -222,7 +229,7 @@ void max77705_response_apdo_request(struct max77705_usbc_platform_data *usbc_dat
 		pr_info("%s: Error, PPS Function Off(0x%02X)\n", __func__, result);
 		break;
 	case 0x05:
-		pr_info("%s: Error, Not in SNK Ready State(0x%02X)\n", __func__, result);
+		pr_debug_ratelimited("%s: Error, Not in SNK Ready State(0x%02X)\n", __func__, result);
 		break;
 	case 0x06:
 		pr_info("%s: Error, PD2.0 Contract(0x%02X)\n", __func__, result);
@@ -239,10 +246,18 @@ void max77705_response_apdo_request(struct max77705_usbc_platform_data *usbc_dat
 	if (vbvolt != 0x01)
 		pr_info("%s: Error, VBUS isn't above 5V(0x%02X)\n", __func__, vbvolt);
 
-	/* retry if the state of sink is not stable yet */
-	if ((result == 0x05 || result == 0x07) && vbvolt == 0x1) {
-		cancel_delayed_work(&usbc_data->pd_data->retry_work);
-		queue_delayed_work(usbc_data->pd_data->wqueue, &usbc_data->pd_data->retry_work, 0);
+	/* retry with 50ms backoff (max 10 attempts) if sink is not ready */
+	{
+		static unsigned int apdo_retry_cnt;
+		if (result == 0x00) {
+			apdo_retry_cnt = 0;
+		} else if ((result == 0x05 || result == 0x07) && vbvolt == 0x1 &&
+			   ++apdo_retry_cnt <= 10) {
+			cancel_delayed_work(&usbc_data->pd_data->retry_work);
+			queue_delayed_work(usbc_data->pd_data->wqueue,
+					   &usbc_data->pd_data->retry_work,
+					   msecs_to_jiffies(50));
+		}
 	}
 }
 
