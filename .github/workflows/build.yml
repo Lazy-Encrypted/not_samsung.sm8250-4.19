@@ -44,8 +44,7 @@ jobs:
       - name: Setting up the environment
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y gcc-aarch64-linux-gnu clang xz-utils python-is-python3 zip
-
+          sudo apt-get install -y gcc-aarch64-linux-gnu
       - name: Set Build Start Time
         run: echo "START_TIME=$(date +%s)" >> $GITHUB_ENV
 
@@ -53,7 +52,7 @@ jobs:
         run: |
           export DEVICE=${{ env.DEVICE }}
           export BUILD=${{ env.BUILD }}
-          ./build-cpullvm23.sh
+          ./build.sh
 
       - name: Set Build End Time
         run: echo "END_TIME=$(date +%s)" >> $GITHUB_ENV
