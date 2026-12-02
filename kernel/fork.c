@@ -611,11 +611,7 @@ static __latent_entropy int dup_mmap(struct mm_struct *mm,
 		__vma_link_rb(mm, tmp, rb_link, rb_parent);
 		rb_link = &tmp->vm_rb.rb_right;
 		rb_parent = &tmp->vm_rb;
-		/* mt_aca_dup_mmap: Populate shadow Maple Tree in child mm */
-		{
-			MA_STATE(mas, &mm->mm_mt, tmp->vm_start, tmp->vm_end - 1);
-			mas_store_gfp(&mas, tmp, GFP_NOWAIT | __GFP_NOWARN);
-		}
+		/* __vma_link_rb already populates mm->mm_mt */
 
 		mm->map_count++;
 		if (!(tmp->vm_flags & VM_WIPEONFORK))

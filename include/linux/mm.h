@@ -2562,9 +2562,16 @@ static inline struct vm_area_struct *vma_lookup(struct mm_struct *mm,
 	if (unlikely(!mm))
 		return NULL;
 
+	rcu_read_lock();
 	vma = mt_find(&mm->mm_mt, &index, addr);
-	if (likely(vma && vma->vm_start <= addr && vma->vm_end > addr))
+	if (likely(vma && !READ_ONCE(vma->detached) &&
+		   READ_ONCE(vma->vm_mm) == mm &&
+		   READ_ONCE(vma->vm_start) <= addr &&
+		   READ_ONCE(vma->vm_end) > addr)) {
+		rcu_read_unlock();
 		return vma;
+	}
+	rcu_read_unlock();
 
 	vma = find_vma(mm, addr);
 	if (vma && addr < vma->vm_start)

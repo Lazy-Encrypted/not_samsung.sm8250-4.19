@@ -2820,7 +2820,8 @@ static void flush_reclaim_state(struct scan_control *sc)
 	 * memcg reclaim, to make reporting more accurate and reduce
 	 * underestimation, but it's probably not worth the complexity for now.
 	 */
-	if (current->reclaim_state && root_reclaim(sc)) {
+	if (unlikely(current->reclaim_state) &&
+	    current->reclaim_state->reclaimed_slab && root_reclaim(sc)) {
 		sc->nr_reclaimed += current->reclaim_state->reclaimed_slab;
 		current->reclaim_state->reclaimed_slab = 0;
 	}

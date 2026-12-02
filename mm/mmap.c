@@ -456,7 +456,8 @@ static __always_inline void vma_rb_erase_ignore(struct vm_area_struct *vma,
 		if (!vma->detached) {
 			MA_STATE(mas, &mm->mm_mt, vma->vm_start, vma->vm_end - 1);
 			vma_mark_detached(vma, true);
-			mas_store_gfp(&mas, NULL, GFP_NOWAIT | __GFP_NOWARN);
+			if (unlikely(mas_store_gfp(&mas, NULL, GFP_ATOMIC | __GFP_NOWARN)))
+				__mt_destroy(&mm->mm_mt);
 		}
 		__vma_rb_erase(vma, root);
 	}
@@ -476,7 +477,8 @@ static __always_inline void vma_rb_erase(struct vm_area_struct *vma,
 		if (!vma->detached) {
 			MA_STATE(mas, &mm->mm_mt, vma->vm_start, vma->vm_end - 1);
 			vma_mark_detached(vma, true);
-			mas_store_gfp(&mas, NULL, GFP_NOWAIT | __GFP_NOWARN);
+			if (unlikely(mas_store_gfp(&mas, NULL, GFP_ATOMIC | __GFP_NOWARN)))
+				__mt_destroy(&mm->mm_mt);
 		}
 		__vma_rb_erase(vma, root);
 	}
@@ -864,7 +866,8 @@ again:
 		if (remove_next && !next->detached) {
 			MA_STATE(mas_rm, &mm->mm_mt, old_n_start, old_n_end - 1);
 			vma_mark_detached(next, true);
-			mas_store_gfp(&mas_rm, NULL, GFP_NOWAIT | __GFP_NOWARN);
+			if (unlikely(mas_store_gfp(&mas_rm, NULL, GFP_ATOMIC | __GFP_NOWARN)))
+				__mt_destroy(&mm->mm_mt);
 		}
 		if (start != vma->vm_start) {
 			vma->vm_start = start;
@@ -881,11 +884,11 @@ again:
 		}
 		if (start_changed || end_changed) {
 			MA_STATE(mas, &mm->mm_mt, old_v_start, old_v_end - 1);
-			mas_store_gfp(&mas, NULL, GFP_NOWAIT | __GFP_NOWARN);
+			if (unlikely(mas_store_gfp(&mas, NULL, GFP_ATOMIC | __GFP_NOWARN))) __mt_destroy(&mm->mm_mt);
 		}
 		if (adjust_next) {
 			MA_STATE(mas_n, &mm->mm_mt, old_n_start, old_n_end - 1);
-			mas_store_gfp(&mas_n, NULL, GFP_NOWAIT | __GFP_NOWARN);
+			if (unlikely(mas_store_gfp(&mas_n, NULL, GFP_ATOMIC | __GFP_NOWARN))) __mt_destroy(&mm->mm_mt);
 			mas_set_range(&mas_n, next->vm_start, next->vm_end - 1);
 			mas_store_gfp(&mas_n, next, GFP_NOWAIT | __GFP_NOWARN);
 		}
@@ -2304,9 +2307,16 @@ struct vm_area_struct *find_vma(struct mm_struct *mm, unsigned long addr)
 	if (unlikely(!mm))
 		return NULL;
 
+	rcu_read_lock();
 	vma = mt_find(&mm->mm_mt, &index, ULONG_MAX);
-	if (likely(vma && vma->vm_start <= addr && vma->vm_end > addr))
+	if (likely(vma && !READ_ONCE(vma->detached) &&
+		   READ_ONCE(vma->vm_mm) == mm &&
+		   READ_ONCE(vma->vm_start) <= addr &&
+		   READ_ONCE(vma->vm_end) > addr)) {
+		rcu_read_unlock();
 		return vma;
+	}
+	rcu_read_unlock();
 
 	/* Fallback check on mm_rb for gap lookups or GFP_NOWAIT shadow miss */
 	vma = NULL;

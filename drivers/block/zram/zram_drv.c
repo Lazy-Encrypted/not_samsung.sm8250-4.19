@@ -1681,11 +1681,11 @@ static int read_compressed_page(struct zram *zram, struct page *page, u32 index)
 static int zram_read_from_zspool(struct zram *zram, struct page *page,
 				 u32 index)
 {
-	if (zram_test_flag(zram, index, ZRAM_SAME) ||
-	    !zram_get_handle(zram, index))
+	if (unlikely(zram_test_flag(zram, index, ZRAM_SAME) ||
+		     !zram_get_handle(zram, index)))
 		return read_same_filled_page(zram, page, index);
 
-	if (!zram_test_flag(zram, index, ZRAM_HUGE))
+	if (likely(!zram_test_flag(zram, index, ZRAM_HUGE)))
 		return read_compressed_page(zram, page, index);
 	else
 		return read_incompressible_page(zram, page, index);
